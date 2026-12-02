@@ -126,6 +126,11 @@
         .wilayah-feature-title { font-weight: bold; margin-bottom: 4px; }
         .wilayah-attr { display: grid; grid-template-columns: minmax(0, 40%) minmax(0, 1fr); gap: 5px; padding: 3px 0; border-bottom: 1px solid #eee; font-size: 11px; overflow-wrap: anywhere; }
         .wilayah-attr b { color: #003366; }
+        .ws-summary-label { font-size: 11px; color: #526175; margin: 10px 0 3px; }
+        .ws-summary-name { color: #003366; font-size: 15px; font-weight: 700; }
+        .ws-summary-count { color: #2563EB; font-size: 22px; font-weight: 700; line-height: 1.25; }
+        .ws-summary-pending { font-size: 12px; color: #526175; }
+
 
         /* CLUSTER TITIK PAKET - identitas warna PU */
         .pkt-cluster {
@@ -266,6 +271,9 @@
 
 <script>
     let masterData = [];
+    let lokasiPaketAsli = null; // Koordinat CSV, tidak terpengaruh filter atau spiderfy.
+    let statusDataPaket = "memuat";
+    const cacheJumlahWS = new Map();
     document.getElementById('searchInput').value = '';
 
     function toggleSidebar() {
@@ -284,12 +292,7 @@
     map.getPane('p_das').style.zIndex = 440;
     map.getPane('p_ws').style.zIndex = 430;
 
-    const sWS = {
-    color: "#2563EB",
-    weight: 4.5,
-    opacity: 1,
-    fillColor: "#003366",
-    fillOpacity: 0.1};
+    const sWS = { color: "#2563EB", weight: 4.5, opacity: 1, fillColor: "#003366", fillOpacity: 0.1 };
     const sDAS = { color: "#d35400", weight: 2, dashArray: '5,5', fillOpacity: 0.05 };
 
     // Poligon hanya menggambar peta. Klik wilayah dideteksi terpisah
@@ -432,17 +435,99 @@
             default: return false;
         }
     }
-    // Tampilkan atribut asli GeoJSON tanpa mengasumsikan nama field tertentu.
+    // --- REKAP LOKASI PAKET PER WILAYAH SUNGAI ---
+    function namaWilayahSungai(feature) {
+        const attrs = feature.properties || {};
+        const entries = Object.entries(attrs);
+        for (const field of ['WS', 'NAMAWS', 'NAMAWILAYAHSUNGAI', 'WILAYAHSUNGAI']) {
+            const found = entries.find(([key, val]) => key.toUpperCase().replace(/[^A-Z0-9]/g, '') === field && val != null && String(val).trim());
+            if (found) return String(found[1]).trim();
+        }
+        return '';
+    }
+    function kunciWS(nama) {
+        return nama.toUpperCase().replace(/[^A-Z0-9]+/g, ' ').trim()
+            .replace(/^(WILAYAH SUNGAI|WS)\s+/, '');
+    }
+    function judulWS(nama) {
+        const key = kunciWS(nama);
+        if (key === 'PROGO OPAK SERANG') return 'Progo Opak Serang';
+        if (key === 'SERAYU BOGOWONTO') return 'Serayu Bogowonto';
+        return key ? key.toLowerCase().replace(/\b\w/g, c => c.toUpperCase()) : 'Nama WS tidak tersedia';
+    }
+    // Penghitungan hanya menerima area poligon, bukan toleransi klik garis.
+    function lokasiDalamAreaWS(latlng, geometry) {
+        if (!geometry) return false;
+        if (geometry.type === 'Polygon') return dalamPoligon(latlng, geometry.coordinates);
+        if (geometry.type === 'MultiPolygon') return geometry.coordinates.some(p => dalamPoligon(latlng, p));
+        if (geometry.type === 'GeometryCollection') return geometry.geometries.some(g => lokasiDalamAreaWS(latlng, g));
+        return false;
+    }
+    function hitungLokasiWS(nama) {
+        if (!lokasiPaketAsli) return null;
+        const key = kunciWS(nama);
+        if (!key) return null;
+        if (cacheJumlahWS.has(key)) return cacheJumlahWS.get(key);
+        const anggota = fiturWilayah.p_ws.filter(({feature}) => kunciWS(namaWilayahSungai(feature)) === key);
+        if (!anggota.length) return null;
+        const area = anggota.map(({feature, layer}) => ({
+            geometry: feature.geometry,
+            bounds: layer.getBounds ? layer.getBounds() : null
+        }));
+        // Setiap baris CSV dihitung paling banyak sekali per WS, termasuk paket
+        // berbeda dengan koordinat yang sama. Tidak menggunakan anggota cluster.
+        const jumlah = lokasiPaketAsli.filter(pos => area.some(a =>
+            (!a.bounds || !a.bounds.isValid() || a.bounds.contains(pos)) && lokasiDalamAreaWS(pos, a.geometry)
+        )).length;
+        cacheJumlahWS.set(key, jumlah);
+        return jumlah;
+    }
+    function buatRingkasanWS(feature) {
+        const section = document.createElement('div');
+        section.className = 'wilayah-feature';
+        const nama = namaWilayahSungai(feature);
+        const title = document.createElement('div');
+        title.className = 'wilayah-feature-title';
+        title.style.color = '#003366';
+        title.textContent = 'Wilayah Sungai (WS)';
+        const namaLabel = document.createElement('div');
+        namaLabel.className = 'ws-summary-label';
+        namaLabel.textContent = 'Nama Wilayah Sungai';
+        const namaValue = document.createElement('div');
+        namaValue.className = 'ws-summary-name';
+        namaValue.textContent = judulWS(nama);
+        const jumlahLabel = document.createElement('div');
+        jumlahLabel.className = 'ws-summary-label';
+        jumlahLabel.textContent = 'Jumlah lokasi paket';
+        const jumlahValue = document.createElement('div');
+        jumlahValue.className = 'ws-summary-count';
+        const jumlah = hitungLokasiWS(nama);
+        jumlahValue.textContent = jumlah !== null ? jumlah.toLocaleString('id-ID') + ' lokasi' : !nama ? 'Nama WS tidak tersedia' : statusDataPaket === 'gagal' ? 'Data paket gagal dimuat' : 'Memuat data paket...';
+        if (jumlah === null) jumlahValue.classList.add('ws-summary-pending');
+        section.append(title, namaLabel, namaValue, jumlahLabel, jumlahValue);
+        return section;
+    }
+
+    // Tampilkan atribut asli GeoJSON untuk DAS dan jaringan sungai.
     // textContent mencegah nilai atribut ditafsirkan sebagai HTML.
     function buatPopupWilayah(hasil) {
         const box = document.createElement('div');
         box.className = 'custom-popup wilayah-popup';
         const title = document.createElement('h3');
-        title.textContent = hasil.some(h => konfigurasiSungai[h.pane]) ? 'Informasi Sungai / Wilayah' : 'Informasi Wilayah';
+        title.textContent = hasil.every(h => h.pane === 'p_ws') ? 'Informasi Wilayah Sungai' : hasil.some(h => konfigurasiSungai[h.pane]) ? 'Informasi Sungai / Wilayah' : 'Informasi Wilayah';
         box.appendChild(title);
         const body = document.createElement('div');
         body.className = 'wilayah-popup-body';
+        const wsDitampilkan = new Set();
         hasil.forEach(({pane, feature}) => {
+            if (pane === 'p_ws') {
+                const key = kunciWS(namaWilayahSungai(feature));
+                if (!wsDitampilkan.has(key)) {
+                    wsDitampilkan.add(key);
+                    body.appendChild(buatRingkasanWS(feature));
+                }
+                return;
+            }
             const section = document.createElement('div');
             section.className = 'wilayah-feature';
             const heading = document.createElement('div');
@@ -474,6 +559,12 @@
         return box;
     }
     let popupWilayah = null;
+    let hasilPopupWilayah = null;
+    function refreshPopupWilayah() {
+        if (popupWilayah && hasilPopupWilayah && map.hasLayer(popupWilayah)) {
+            popupWilayah.setContent(buatPopupWilayah(hasilPopupWilayah));
+        }
+    }
     map.on('click', e => {
         // Marker/cluster memiliki prioritas klik, terlepas dari urutan visual.
         const target = e.originalEvent && e.originalEvent.target;
@@ -503,6 +594,7 @@
             });
         });
         if (hasil.length) {
+            hasilPopupWilayah = hasil;
             popupWilayah = L.popup({maxWidth: 320})
                 .setLatLng(e.latlng).setContent(buatPopupWilayah(hasil)).openOn(map);
         }
@@ -593,7 +685,20 @@
         transformHeader: h => h.trim().toLowerCase(), 
         complete: res => {
             document.getElementById('loading').style.display='none';
+            if (!res.meta || !res.meta.fields || !['nama paket','tahun','latitude','longitude'].every(k => res.meta.fields.includes(k))) {
+                statusDataPaket = 'gagal';
+                document.getElementById('loading').style.display = 'block';
+                document.getElementById('loading').textContent = 'Format CSV tidak sesuai.';
+                refreshPopupWilayah();
+                return;
+            }
             buildUI(res.data);
+        },
+        error: err => {
+            statusDataPaket = 'gagal';
+            document.getElementById('loading').textContent = 'Gagal memuat data paket.';
+            refreshPopupWilayah();
+            console.error(err);
         }
     });
 
@@ -667,7 +772,14 @@
         });
 
         // Tambahkan marker secara kolektif agar pembentukan cluster lebih efisien.
+        lokasiPaketAsli = daftarMarker.map(m => {
+            const pos = m.getLatLng();
+            return {lat: pos.lat, lng: pos.lng};
+        });
+        cacheJumlahWS.clear();
+        statusDataPaket = "siap";
         gPKT.addLayers(daftarMarker);
+        refreshPopupWilayah();
 
         const sortedPeriode = Object.keys(perPeriode).sort((a, b) => {
             if (a.startsWith("Sebelum")) return 1;
