@@ -114,6 +114,10 @@
         .popup-info { font-size: 12px; line-height: 1.5; color: #333; margin-bottom: 8px; }
         .popup-info b { color: var(--pu-blue); }
 
+        /* Poligon hanya visual; interaksi wilayah ditangani melalui klik peta. */
+        .leaflet-p_ws-pane, .leaflet-p_das-pane,
+        .leaflet-p_ws-pane *, .leaflet-p_das-pane * { pointer-events: none !important; }
+
         /* POPUP ATRIBUT WILAYAH */
         .wilayah-popup { width: 260px; max-width: 65vw; }
         .wilayah-popup-body { max-height: 240px; overflow-y: auto; }
@@ -216,7 +220,7 @@
     <div class="sidebar">
         <div class="sidebar-header">
             <div style="display: flex; gap: 8px; align-items: center;">
-                <input type="text" id="searchInput" class="search-box" placeholder="🔍 Cari nama, tahun, jenis..." onkeyup="filterMenu()">
+                <input type="text" id="searchInput" autocomplete="off" class="search-box" placeholder="🔍 Cari nama, tahun, jenis..." onkeyup="filterMenu()">
                 <button class="close-sidebar-btn" onclick="toggleSidebar()">✖</button>
             </div>
         </div>
@@ -253,6 +257,7 @@
 
 <script>
     let masterData = [];
+    document.getElementById('searchInput').value = '';
 
     function toggleSidebar() {
         document.querySelector('.sidebar').classList.toggle('open');
@@ -390,6 +395,9 @@
     }
     let popupWilayah = null;
     map.on('click', e => {
+        // Marker/cluster memiliki prioritas klik, terlepas dari urutan visual.
+        const target = e.originalEvent && e.originalEvent.target;
+        if (target && target.closest && target.closest('.leaflet-marker-icon, .leaflet-popup, .leaflet-control')) return;
         const groups = { p_das: gDAS, p_ws: gWS };
         const urutan = Object.keys(groups).sort((a,b) => Number(map.getPane(b).style.zIndex) - Number(map.getPane(a).style.zIndex));
         const hasil = [];
@@ -416,7 +424,6 @@
     // Cluster menggunakan pane paket yang sama agar kontrol urutan layer tetap bekerja.
     const gPKT = L.markerClusterGroup({
         clusterPane: 'p_pkt',
-        bubblingMouseEvents: false,
         maxClusterRadius: function(zoom) {
             if (zoom <= 10) return 90;
             if (zoom <= 13) return 70;
@@ -426,7 +433,7 @@
         zoomToBoundsOnClick: true,
         spiderfyOnMaxZoom: true,
         spiderfyDistanceMultiplier: 1.5,
-        spiderLegPolylineOptions: { pane: 'p_pkt', interactive: false, color: '#ffcc00', weight: 2, opacity: 0.85 },
+        spiderLegPolylineOptions: { pane: 'p_pkt', color: '#ffcc00', weight: 2, opacity: 0.85 },
         removeOutsideVisibleBounds: true,
         animate: true,
         animateAddingMarkers: false,
@@ -612,6 +619,7 @@
         });
         // Terapkan pencarian bila pengguna mengetik sebelum data selesai dimuat.
         if (document.getElementById('searchInput').value) filterMenu();
+        console.info('Jumlah marker CSV:', daftarMarker.length, '| Anggota cluster:', gPKT.getLayers().length);
     }
 
     // --- 5. SEARCH & NAV ---
