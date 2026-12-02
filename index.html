@@ -6,6 +6,8 @@
     <title>Sistem Informasi Inventarisasi Paket Pekerjaan PPK PP BBWS Serayu Opak</title>
     
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <!-- Leaflet MarkerCluster: pengelompokan titik paket otomatis -->
+    <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.css" />
     <script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.3.2/papaparse.min.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/proj4js/2.11.0/proj4.js"></script>
     
@@ -111,6 +113,26 @@
         .custom-popup h3 { margin: 0 0 8px 0; color: var(--pu-blue); font-size: 14px; border-bottom: 2px solid var(--pu-yellow); padding-bottom: 5px; }
         .popup-info { font-size: 12px; line-height: 1.5; color: #333; margin-bottom: 8px; }
         .popup-info b { color: var(--pu-blue); }
+
+        /* CLUSTER TITIK PAKET - identitas warna PU */
+        .pkt-cluster {
+            background: rgba(255, 204, 0, 0.28);
+            border-radius: 50%;
+            padding: 4px;
+            cursor: pointer;
+        }
+        .pkt-cluster .pkt-cluster-count {
+            width: 100%; height: 100%;
+            display: flex; align-items: center; justify-content: center;
+            background: var(--pu-blue);
+            border: 2px solid var(--pu-yellow);
+            border-radius: 50%;
+            color: white;
+            font: bold 13px/1 'Segoe UI', sans-serif;
+            font-variant-numeric: tabular-nums;
+            box-shadow: 0 2px 7px rgba(0, 0, 0, 0.35);
+        }
+        .pkt-cluster:hover .pkt-cluster-count { background: #00518a; }
 
         /* LAYER CONTROL */
         .custom-layer-box { background: white; padding: 8px 10px; border-radius: 6px; box-shadow: 0 2px 8px rgba(0,0,0,0.2); font-size: 11px; min-width: 150px; border: 1px solid #ddd; }
@@ -218,6 +240,7 @@
 </div>
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://unpkg.com/leaflet.markercluster@1.5.3/dist/leaflet.markercluster.js"></script>
 
 <script>
     let masterData = [];
@@ -251,7 +274,33 @@
         L.geoJSON(typeof dataDAS2!=='undefined'?dataDAS2:null, {style:sDAS, pane:'p_das'})
     ]).addTo(map);
 
-    const gPKT = L.featureGroup().addTo(map);
+    // Cluster menggunakan pane paket yang sama agar kontrol urutan layer tetap bekerja.
+    const gPKT = L.markerClusterGroup({
+        clusterPane: 'p_pkt',
+        maxClusterRadius: function(zoom) {
+            if (zoom <= 10) return 90;
+            if (zoom <= 13) return 70;
+            return 45;
+        },
+        showCoverageOnHover: false,
+        zoomToBoundsOnClick: true,
+        spiderfyOnMaxZoom: true,
+        spiderfyDistanceMultiplier: 1.5,
+        spiderLegPolylineOptions: { pane: 'p_pkt', color: '#ffcc00', weight: 2, opacity: 0.85 },
+        removeOutsideVisibleBounds: true,
+        animate: true,
+        animateAddingMarkers: false,
+        iconCreateFunction: function(cluster) {
+            const jumlah = cluster.getChildCount();
+            const ukuran = jumlah < 10 ? 38 : jumlah < 50 ? 46 : 56;
+            return L.divIcon({
+                html: `<div class="pkt-cluster-count" title="${jumlah} paket pekerjaan">${jumlah}</div>`,
+                className: 'pkt-cluster',
+                iconSize: L.point(ukuran, ukuran),
+                iconAnchor: L.point(ukuran / 2, ukuran / 2)
+            });
+        }
+    }).addTo(map);
 
     // --- 2. LAYER CONTROL ---
     const LControl = L.Control.extend({
@@ -307,6 +356,7 @@
     function buildUI(data) {
         const container = document.getElementById('menu-container');
         const perPeriode = {}; 
+        const daftarMarker = [];
 
         data.forEach(item => {
             const thn = item.tahun ? item.tahun.trim() : null;
@@ -337,7 +387,7 @@
                         </div>`;
 
                     marker = L.marker([lat, lng], {pane: 'p_pkt'}).bindPopup(popupBody);
-                    gPKT.addLayer(marker);
+                    daftarMarker.push(marker);
                 }
 
                 const div = document.createElement('div');
@@ -349,8 +399,18 @@
                         if (window.innerWidth <= 768) {
                             toggleSidebar();
                         }
-                        map.flyTo([lat, lng], 16); 
-                        setTimeout(()=>marker.openPopup(), 600); 
+                        // Aktifkan kembali layer Titik Paket jika sebelumnya disembunyikan.
+                        if (!map.hasLayer(gPKT)) {
+                            const checkbox = document.querySelector('.layer-row[data-pane="p_pkt"] input');
+                            if (checkbox) checkbox.checked = true;
+                            map.addLayer(gPKT);
+                        }
+                        // Buka lokasi paket, lalu pastikan marker keluar dari cluster.
+                        map.stop();
+                        map.setView([lat, lng], Math.max(map.getZoom(), 16), { animate: false });
+                        gPKT.zoomToShowLayer(marker, () => {
+                            if (map.hasLayer(gPKT) && gPKT.hasLayer(marker)) marker.openPopup();
+                        });
                     } else {
                         alert("Paket ini tercatat di Database namun kolom Latitude atau Longitude kosong.");
                     }
@@ -361,6 +421,9 @@
                 perPeriode[periodeName][thn][tipe].push(div);
             }
         });
+
+        // Tambahkan marker secara kolektif agar pembentukan cluster lebih efisien.
+        gPKT.addLayers(daftarMarker);
 
         const sortedPeriode = Object.keys(perPeriode).sort((a, b) => {
             if (a.startsWith("Sebelum")) return 1;
@@ -405,6 +468,8 @@
             container.appendChild(btnPeriode);
             container.appendChild(listPeriode);
         });
+        // Terapkan pencarian bila pengguna mengetik sebelum data selesai dimuat.
+        if (document.getElementById('searchInput').value) filterMenu();
     }
 
     // --- 5. SEARCH & NAV ---
@@ -415,13 +480,20 @@
             l.style.display = val ? 'block' : 'none';
         });
         
+        // Perbarui anggota cluster sesuai hasil pencarian, tanpa membuat marker baru.
+        const tambah = [];
+        const hapus = [];
         masterData.forEach(d => {
             const match = d.key.includes(val);
             d.element.style.display = match ? 'block' : 'none';
             if (d.marker) {
-                match ? gPKT.addLayer(d.marker) : gPKT.removeLayer(d.marker);
+                const sudahAda = gPKT.hasLayer(d.marker);
+                if (match && !sudahAda) tambah.push(d.marker);
+                if (!match && sudahAda) hapus.push(d.marker);
             }
         });
+        if (hapus.length) gPKT.removeLayers(hapus);
+        if (tambah.length) gPKT.addLayers(tambah);
 
         document.querySelectorAll('.tipe-header').forEach(h => {
             let next = h.nextElementSibling, visible = false;
