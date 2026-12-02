@@ -114,6 +114,15 @@
         .popup-info { font-size: 12px; line-height: 1.5; color: #333; margin-bottom: 8px; }
         .popup-info b { color: var(--pu-blue); }
 
+        /* POPUP ATRIBUT WILAYAH */
+        .wilayah-popup { width: 260px; max-width: 65vw; }
+        .wilayah-popup-body { max-height: 240px; overflow-y: auto; }
+        .wilayah-feature { margin: 0 0 9px; padding-bottom: 7px; border-bottom: 1px solid #ddd; }
+        .wilayah-feature:last-child { border-bottom: 0; margin-bottom: 0; }
+        .wilayah-feature-title { font-weight: bold; margin-bottom: 4px; }
+        .wilayah-attr { display: grid; grid-template-columns: minmax(0, 40%) minmax(0, 1fr); gap: 5px; padding: 3px 0; border-bottom: 1px solid #eee; font-size: 11px; overflow-wrap: anywhere; }
+        .wilayah-attr b { color: #003366; }
+
         /* CLUSTER TITIK PAKET - identitas warna PU */
         .pkt-cluster {
             background: rgba(255, 204, 0, 0.28);
@@ -264,19 +273,150 @@
     const sWS = { color: "#003366", weight: 3, opacity: 0.7, fillColor: "#003366", fillOpacity: 0.1 };
     const sDAS = { color: "#d35400", weight: 2, dashArray: '5,5', fillOpacity: 0.05 };
 
+    // Poligon hanya menggambar peta. Klik wilayah dideteksi terpisah
+    // sehingga poligon tidak pernah menutupi klik marker paket.
+    ['p_ws', 'p_das'].forEach(pane => {
+        map.getPane(pane).style.pointerEvents = 'none';
+    });
+    const fiturWilayah = { p_das: [], p_ws: [] };
+    function buatLayerWilayah(data, pane, style) {
+        return L.geoJSON(data, {
+            pane, style, interactive: false,
+            onEachFeature: (feature, layer) => {
+                fiturWilayah[pane].push({ feature, layer });
+            }
+        });
+    }
     const gWS = L.featureGroup([
-        L.geoJSON(typeof dataWS1!=='undefined'?dataWS1:null, {style:sWS, pane:'p_ws'}),
-        L.geoJSON(typeof dataWS2!=='undefined'?dataWS2:null, {style:sWS, pane:'p_ws'})
+        buatLayerWilayah(typeof dataWS1 !== 'undefined' ? dataWS1 : null, 'p_ws', sWS),
+        buatLayerWilayah(typeof dataWS2 !== 'undefined' ? dataWS2 : null, 'p_ws', sWS)
+    ]).addTo(map);
+    const gDAS = L.featureGroup([
+        buatLayerWilayah(typeof dataDAS1 !== 'undefined' ? dataDAS1 : null, 'p_das', sDAS),
+        buatLayerWilayah(typeof dataDAS2 !== 'undefined' ? dataDAS2 : null, 'p_das', sDAS)
     ]).addTo(map);
 
-    const gDAS = L.featureGroup([
-        L.geoJSON(typeof dataDAS1!=='undefined'?dataDAS1:null, {style:sDAS, pane:'p_das'}),
-        L.geoJSON(typeof dataDAS2!=='undefined'?dataDAS2:null, {style:sDAS, pane:'p_das'})
-    ]).addTo(map);
+    // Deteksi koordinat di dalam ring GeoJSON (termasuk titik tepat di tepi).
+    // GeoJSON memakai urutan [longitude, latitude].
+    function posisiDalamRing(x, y, ring) {
+        let inside = false;
+        for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+            const [ax, ay] = ring[j], [bx, by] = ring[i];
+            const dx = bx - ax, dy = by - ay;
+            const len2 = dx * dx + dy * dy;
+            if (len2 > 0) {
+                const t = ((x - ax) * dx + (y - ay) * dy) / len2;
+                if (t >= 0 && t <= 1 && Math.hypot(x - ax - t * dx, y - ay - t * dy) < 1e-9) return 2;
+            } else if (Math.hypot(x - ax, y - ay) < 1e-9) return 2;
+            if ((ay > y) !== (by > y) && x < ax + (y - ay) * dx / dy) inside = !inside;
+        }
+        return inside ? 1 : 0;
+    }
+    function dalamPoligon(latlng, rings) {
+        if (!rings.length) return false;
+        const x = latlng.lng, y = latlng.lat;
+        const outer = posisiDalamRing(x, y, rings[0]);
+        if (!outer) return false;
+        if (outer === 2) return true;
+        for (let i = 1; i < rings.length; i++) {
+            const hole = posisiDalamRing(x, y, rings[i]);
+            if (hole === 2) return true;
+            if (hole === 1) return false;
+        }
+        return true;
+    }
+    // Untuk data berupa garis, klik dalam toleransi 7 piksel dari garis.
+    function dekatGaris(latlng, coords) {
+        const p = map.latLngToLayerPoint(latlng);
+        for (let i = 1; i < coords.length; i++) {
+            const a = map.latLngToLayerPoint([coords[i-1][1], coords[i-1][0]]);
+            const b = map.latLngToLayerPoint([coords[i][1], coords[i][0]]);
+            if (L.LineUtil.pointToSegmentDistance(p, a, b) <= 7) return true;
+        }
+        return false;
+    }
+    function geometriTerklik(latlng, geometry) {
+        if (!geometry) return false;
+        const c = geometry.coordinates;
+        switch (geometry.type) {
+            case 'Polygon': return dalamPoligon(latlng, c);
+            case 'MultiPolygon': return c.some(p => dalamPoligon(latlng, p));
+            case 'LineString': return dekatGaris(latlng, c);
+            case 'MultiLineString': return c.some(line => dekatGaris(latlng, line));
+            case 'GeometryCollection': return geometry.geometries.some(g => geometriTerklik(latlng, g));
+            default: return false;
+        }
+    }
+    // Tampilkan atribut asli GeoJSON tanpa mengasumsikan nama field tertentu.
+    // textContent mencegah nilai atribut ditafsirkan sebagai HTML.
+    function buatPopupWilayah(hasil) {
+        const box = document.createElement('div');
+        box.className = 'custom-popup wilayah-popup';
+        const title = document.createElement('h3');
+        title.textContent = 'Informasi Wilayah';
+        box.appendChild(title);
+        const body = document.createElement('div');
+        body.className = 'wilayah-popup-body';
+        hasil.forEach(({pane, feature}) => {
+            const section = document.createElement('div');
+            section.className = 'wilayah-feature';
+            const heading = document.createElement('div');
+            heading.className = 'wilayah-feature-title';
+            heading.style.color = pane === 'p_das' ? '#d35400' : '#003366';
+            heading.textContent = pane === 'p_das' ? 'Daerah Aliran Sungai (DAS)' : 'Wilayah Sungai (WS)';
+            section.appendChild(heading);
+            const attrs = Object.entries(feature.properties || {}).filter(([key, val]) => val !== null && val !== undefined && val !== '');
+            if (!attrs.length) {
+                const msg = document.createElement('div');
+                msg.textContent = 'Tidak ada atribut pada data sumber.';
+                section.appendChild(msg);
+            }
+            attrs.forEach(([key, value]) => {
+                const row = document.createElement('div');
+                row.className = 'wilayah-attr';
+                const label = document.createElement('b');
+                label.textContent = key.replace(/_/g, ' ');
+                const val = document.createElement('span');
+                val.textContent = typeof value === 'object' ? JSON.stringify(value) : String(value);
+                row.append(label, val);
+                section.appendChild(row);
+            });
+            body.appendChild(section);
+        });
+        box.appendChild(body);
+        L.DomEvent.disableClickPropagation(box);
+        L.DomEvent.disableScrollPropagation(body);
+        return box;
+    }
+    let popupWilayah = null;
+    map.on('click', e => {
+        const groups = { p_das: gDAS, p_ws: gWS };
+        const urutan = Object.keys(groups).sort((a,b) => Number(map.getPane(b).style.zIndex) - Number(map.getPane(a).style.zIndex));
+        const hasil = [];
+        urutan.forEach(pane => {
+            if (!map.hasLayer(groups[pane])) return;
+            fiturWilayah[pane].forEach(({feature, layer}) => {
+                // Uji batas kotak lebih dahulu untuk mempercepat data besar.
+                if (layer.getBounds) {
+                    const bounds = layer.getBounds();
+                    const pixel = map.latLngToLayerPoint(e.latlng);
+                    const sw = map.layerPointToLatLng(pixel.add([-8, 8]));
+                    const ne = map.layerPointToLatLng(pixel.add([8, -8]));
+                    if (bounds.isValid() && !bounds.intersects(L.latLngBounds(sw, ne))) return;
+                }
+                if (geometriTerklik(e.latlng, feature.geometry)) hasil.push({pane, feature});
+            });
+        });
+        if (hasil.length) {
+            popupWilayah = L.popup({maxWidth: 320})
+                .setLatLng(e.latlng).setContent(buatPopupWilayah(hasil)).openOn(map);
+        }
+    });
 
     // Cluster menggunakan pane paket yang sama agar kontrol urutan layer tetap bekerja.
     const gPKT = L.markerClusterGroup({
         clusterPane: 'p_pkt',
+        bubblingMouseEvents: false,
         maxClusterRadius: function(zoom) {
             if (zoom <= 10) return 90;
             if (zoom <= 13) return 70;
@@ -286,7 +426,7 @@
         zoomToBoundsOnClick: true,
         spiderfyOnMaxZoom: true,
         spiderfyDistanceMultiplier: 1.5,
-        spiderLegPolylineOptions: { pane: 'p_pkt', color: '#ffcc00', weight: 2, opacity: 0.85 },
+        spiderLegPolylineOptions: { pane: 'p_pkt', interactive: false, color: '#ffcc00', weight: 2, opacity: 0.85 },
         removeOutsideVisibleBounds: true,
         animate: true,
         animateAddingMarkers: false,
@@ -321,6 +461,7 @@
     function toggleL(p, chk) { 
         const layers = { p_pkt: gPKT, p_das: gDAS, p_ws: gWS };
         chk.checked ? map.addLayer(layers[p]) : map.removeLayer(layers[p]);
+        if (popupWilayah && map.hasLayer(popupWilayah)) map.closePopup(popupWilayah);
     }
     function moveL(btn, dir) {
         const row = btn.closest('.layer-row');
@@ -328,6 +469,7 @@
         else if (dir==='down' && row.nextElementSibling) row.parentNode.insertBefore(row.nextElementSibling, row);
         const rows = document.querySelectorAll('.layer-row');
         let z = 460; rows.forEach(r => { map.getPane(r.dataset.pane).style.zIndex = z; z--; });
+        if (popupWilayah && map.hasLayer(popupWilayah)) map.closePopup(popupWilayah);
     }
 
     // --- 3. LOGIKA KELOMPOK PERIODE TAHUN ---
@@ -386,7 +528,7 @@
                             </div>
                         </div>`;
 
-                    marker = L.marker([lat, lng], {pane: 'p_pkt'}).bindPopup(popupBody);
+                    marker = L.marker([lat, lng], {pane: 'p_pkt', bubblingMouseEvents: false}).bindPopup(popupBody);
                     daftarMarker.push(marker);
                 }
 
@@ -618,6 +760,8 @@
         } else {
             markerPencarianKoordinat = L.circleMarker([lat, lng], {
                 radius: 9,
+                pane: 'markerPane',
+                bubblingMouseEvents: false,
                 fillColor: "#e74c3c", // Warna merah kontras
                 color: "#ffffff",
                 weight: 2,
