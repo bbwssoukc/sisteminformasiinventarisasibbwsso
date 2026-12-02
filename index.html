@@ -147,6 +147,15 @@
         }
         .pkt-cluster:hover .pkt-cluster-count { background: #00518a; }
 
+        /* Data penunjang DAS: garis tetap terlihat tetapi tidak menangkap klik marker. */
+        .passive-vector-pane, .passive-vector-pane * { pointer-events: none !important; }
+        .penunjang-panel { border-top: 1px solid #ddd; margin-top: 7px; padding-top: 7px; }
+        .penunjang-panel summary { color: var(--pu-blue); font-weight: 700; cursor: pointer; }
+        .sungai-row { margin-top: 6px; }
+        .sungai-row label { display: flex; align-items: center; gap: 5px; cursor: pointer; font-weight: 600; }
+        .sungai-status { display: block; margin-left: 23px; font-size: 10px; color: #555; max-width: 175px; overflow-wrap: anywhere; }
+        .sungai-status.gagal { color: #b42318; }
+
         /* LAYER CONTROL */
         .custom-layer-box { background: white; padding: 8px 10px; border-radius: 6px; box-shadow: 0 2px 8px rgba(0,0,0,0.2); font-size: 11px; min-width: 150px; border: 1px solid #ddd; }
         .layer-row { display: flex; justify-content: space-between; align-items: center; padding: 5px 0; border-bottom: 1px solid #eee; }
@@ -280,13 +289,19 @@
 
     // Poligon hanya menggambar peta. Klik wilayah dideteksi terpisah
     // sehingga poligon tidak pernah menutupi klik marker paket.
-    ['p_ws', 'p_das'].forEach(pane => {
+    map.createPane('p_sungai_pos');
+    map.createPane('p_sungai_sb');
+    map.getPane('p_sungai_pos').style.zIndex = 420;
+    map.getPane('p_sungai_sb').style.zIndex = 419;
+    ['p_ws', 'p_das', 'p_sungai_pos', 'p_sungai_sb'].forEach(pane => {
         map.getPane(pane).style.pointerEvents = 'none';
+        map.getPane(pane).classList.add('passive-vector-pane');
     });
-    const fiturWilayah = { p_das: [], p_ws: [] };
-    function buatLayerWilayah(data, pane, style) {
+    const fiturWilayah = { p_das: [], p_ws: [], p_sungai_pos: [], p_sungai_sb: [] };
+    function buatLayerWilayah(data, pane, style, renderer) {
         return L.geoJSON(data, {
             pane, style, interactive: false,
+            ...(renderer ? {renderer} : {}),
             onEachFeature: (feature, layer) => {
                 fiturWilayah[pane].push({ feature, layer });
             }
@@ -300,6 +315,66 @@
         buatLayerWilayah(typeof dataDAS1 !== 'undefined' ? dataDAS1 : null, 'p_das', sDAS),
         buatLayerWilayah(typeof dataDAS2 !== 'undefined' ? dataDAS2 : null, 'p_das', sDAS)
     ]).addTo(map);
+
+    // --- DATA PENUNJANG DAS: JARINGAN SUNGAI DAN SALURAN ---
+    // Dimuat satu kali per file, hanya ketika checkbox pertama kali diaktifkan.
+    const konfigurasiSungai = {
+        p_sungai_pos: { url: 'data/Saluran%20Sungai%20WS%20POS.geojson', judul: 'Jaringan Sungai/Saluran WS Progo Opak Serang', warna: '#42BFFF' },
+        p_sungai_sb: { url: 'data/Saluran%20Sungai%20WS%20SB.geojson', judul: 'Jaringan Sungai/Saluran WS Serayu Bogowonto', warna: '#5AD8FF' }
+    };
+    Object.entries(konfigurasiSungai).forEach(([pane, cfg]) => {
+        cfg.layer = buatLayerWilayah(null, pane, {
+            color: cfg.warna, weight: 1.5, opacity: 0.85
+        }, L.canvas({pane, padding: 0.1}));
+        cfg.loaded = false;
+        cfg.pending = null;
+    });
+
+    async function toggleSungai(pane, checkbox) {
+        const cfg = konfigurasiSungai[pane];
+        const status = document.getElementById('status_' + pane);
+        status.classList.remove('gagal');
+        if (popupWilayah && map.hasLayer(popupWilayah)) map.closePopup(popupWilayah);
+        if (!checkbox.checked) {
+            map.removeLayer(cfg.layer);
+            status.textContent = cfg.pending ? 'Sedang memuat (layer nonaktif)' : cfg.loaded ? 'Tersimpan di sesi ini' : '';
+            return;
+        }
+        status.textContent = 'Memuat data...';
+        try {
+            if (!cfg.loaded) {
+                if (!cfg.pending) {
+                    cfg.pending = (async () => {
+                        const response = await fetch(cfg.url);
+                        if (!response.ok) throw new Error('HTTP ' + response.status);
+                        const data = await response.json();
+                        if (data.type !== 'FeatureCollection' || !Array.isArray(data.features)) {
+                            throw new Error('Format harus GeoJSON FeatureCollection');
+                        }
+                        cfg.layer.addData(data);
+                        cfg.loaded = true;
+                    })().catch(err => {
+                        cfg.layer.clearLayers();
+                        fiturWilayah[pane].length = 0;
+                        throw err;
+                    }).finally(() => { cfg.pending = null; });
+                }
+                await cfg.pending;
+            }
+            if (checkbox.checked) {
+                if (!map.hasLayer(cfg.layer)) cfg.layer.addTo(map);
+                status.textContent = fiturWilayah[pane].length + ' fitur';
+            } else {
+                status.textContent = 'Tersimpan di sesi ini';
+            }
+        } catch (err) {
+            map.removeLayer(cfg.layer);
+            checkbox.checked = false;
+            status.textContent = 'Gagal memuat. Cek file, lalu centang lagi.';
+            status.classList.add('gagal');
+            console.error('Gagal memuat ' + cfg.url, err);
+        }
+    }
 
     // Deteksi koordinat di dalam ring GeoJSON (termasuk titik tepat di tepi).
     // GeoJSON memakai urutan [longitude, latitude].
@@ -358,7 +433,7 @@
         const box = document.createElement('div');
         box.className = 'custom-popup wilayah-popup';
         const title = document.createElement('h3');
-        title.textContent = 'Informasi Wilayah';
+        title.textContent = hasil.some(h => konfigurasiSungai[h.pane]) ? 'Informasi Sungai / Wilayah' : 'Informasi Wilayah';
         box.appendChild(title);
         const body = document.createElement('div');
         body.className = 'wilayah-popup-body';
@@ -367,8 +442,8 @@
             section.className = 'wilayah-feature';
             const heading = document.createElement('div');
             heading.className = 'wilayah-feature-title';
-            heading.style.color = pane === 'p_das' ? '#d35400' : '#003366';
-            heading.textContent = pane === 'p_das' ? 'Daerah Aliran Sungai (DAS)' : 'Wilayah Sungai (WS)';
+            heading.style.color = konfigurasiSungai[pane] ? '#0575aa' : pane === 'p_das' ? '#d35400' : '#003366';
+            heading.textContent = konfigurasiSungai[pane] ? konfigurasiSungai[pane].judul : pane === 'p_das' ? 'Daerah Aliran Sungai (DAS)' : 'Wilayah Sungai (WS)';
             section.appendChild(heading);
             const attrs = Object.entries(feature.properties || {}).filter(([key, val]) => val !== null && val !== undefined && val !== '');
             if (!attrs.length) {
@@ -398,8 +473,18 @@
         // Marker/cluster memiliki prioritas klik, terlepas dari urutan visual.
         const target = e.originalEvent && e.originalEvent.target;
         if (target && target.closest && target.closest('.leaflet-marker-icon, .leaflet-popup, .leaflet-control')) return;
-        const groups = { p_das: gDAS, p_ws: gWS };
-        const urutan = Object.keys(groups).sort((a,b) => Number(map.getPane(b).style.zIndex) - Number(map.getPane(a).style.zIndex));
+        const groups = { p_das: gDAS, p_ws: gWS,
+            p_sungai_pos: konfigurasiSungai.p_sungai_pos.layer,
+            p_sungai_sb: konfigurasiSungai.p_sungai_sb.layer };
+        const pixel = map.latLngToLayerPoint(e.latlng);
+        const sw = map.layerPointToLatLng(pixel.add([-8, 8]));
+        const ne = map.layerPointToLatLng(pixel.add([8, -8]));
+        const clickBounds = L.latLngBounds(sw, ne);
+        const urutan = Object.keys(groups).sort((a,b) => {
+            // Informasi sungai ditampilkan lebih dahulu jika klik dekat garis.
+            const beda = Number(!!konfigurasiSungai[b]) - Number(!!konfigurasiSungai[a]);
+            return beda || Number(map.getPane(b).style.zIndex) - Number(map.getPane(a).style.zIndex);
+        });
         const hasil = [];
         urutan.forEach(pane => {
             if (!map.hasLayer(groups[pane])) return;
@@ -407,10 +492,7 @@
                 // Uji batas kotak lebih dahulu untuk mempercepat data besar.
                 if (layer.getBounds) {
                     const bounds = layer.getBounds();
-                    const pixel = map.latLngToLayerPoint(e.latlng);
-                    const sw = map.layerPointToLatLng(pixel.add([-8, 8]));
-                    const ne = map.layerPointToLatLng(pixel.add([8, -8]));
-                    if (bounds.isValid() && !bounds.intersects(L.latLngBounds(sw, ne))) return;
+                    if (bounds.isValid() && !bounds.intersects(clickBounds)) return;
                 }
                 if (geometriTerklik(e.latlng, feature.geometry)) hasil.push({pane, feature});
             });
@@ -455,10 +537,18 @@
         onAdd: function() {
             const div = L.DomUtil.create('div', 'custom-layer-box leaflet-bar leaflet-control');
             L.DomEvent.disableClickPropagation(div);
+            L.DomEvent.disableScrollPropagation(div);
             div.innerHTML = `
+                <div class="layer-utama">
                 <div class="layer-row" data-pane="p_pkt"><label><input type="checkbox" checked onchange="toggleL('p_pkt', this)"> Titik Paket</label><div class="arrow-btns"><span onclick="moveL(this,'up')">▲</span><span onclick="moveL(this,'down')">▼</span></div></div>
                 <div class="layer-row" data-pane="p_das"><label><input type="checkbox" checked onchange="toggleL('p_das', this)"> Batas DAS</label><div class="arrow-btns"><span onclick="moveL(this,'up')">▲</span><span onclick="moveL(this,'down')">▼</span></div></div>
                 <div class="layer-row" data-pane="p_ws"><label><input type="checkbox" checked onchange="toggleL('p_ws', this)"> Batas WS</label><div class="arrow-btns"><span onclick="moveL(this,'up')">▲</span><span onclick="moveL(this,'down')">▼</span></div></div>
+                </div>
+                <details class="penunjang-panel" open>
+                    <summary>Data Penunjang DAS</summary>
+                    <div class="sungai-row"><label><input type="checkbox" onchange="toggleSungai('p_sungai_pos', this)"> Sungai / Saluran WS POS</label><small class="sungai-status" id="status_p_sungai_pos" aria-live="polite"></small></div>
+                    <div class="sungai-row"><label><input type="checkbox" onchange="toggleSungai('p_sungai_sb', this)"> Sungai / Saluran WS SB</label><small class="sungai-status" id="status_p_sungai_sb" aria-live="polite"></small></div>
+                </details>
             `;
             return div;
         }
@@ -775,7 +865,8 @@
                 weight: 2,
                 opacity: 1,
                 fillOpacity: 0.9,
-                zIndexOffset: 1000
+                zIndexOffset: 1000,
+                bubblingMouseEvents: false
             }).addTo(map);
             
             markerPencarianKoordinat.bindPopup(popupContent);
