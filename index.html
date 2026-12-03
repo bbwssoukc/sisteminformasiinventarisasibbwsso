@@ -508,7 +508,32 @@
         return section;
     }
 
-    // Tampilkan atribut asli GeoJSON untuk DAS dan jaringan sungai.
+    // Pilih hanya empat atribut DAS; nama kolom boleh memakai spasi atau underscore.
+    function atributRingkasDAS(feature) {
+        const attrs = Object.entries(feature.properties || {});
+        const ambil = (...fields) => {
+            for (const field of fields) {
+                const hit = attrs.find(([key, val]) =>
+                    key.toUpperCase().replace(/[^A-Z0-9]/g, '') === field &&
+                    val != null && String(val).trim() !== '');
+                if (hit) return hit[1];
+            }
+            return null;
+        };
+        const luas = ambil('LUASHA');
+        const angkaLuas = luas === null ? NaN : Number(String(luas).trim().replace(',', '.'));
+        const luasTampil = Number.isFinite(angkaLuas) && angkaLuas >= 0
+            ? angkaLuas.toLocaleString('id-ID', {minimumFractionDigits: 2, maximumFractionDigits: 2}) + ' ha'
+            : '—';
+        return [
+            ['Nama DAS', ambil('NAMADAS', 'DAS') ?? '—'],
+            ['Luas', luasTampil],
+            ['WS', namaWilayahSungai(feature) || '—'],
+            ['Status WS', ambil('STATUSWS', 'STATUSWILAYAHSUNGAI') ?? '—']
+        ];
+    }
+
+    // DAS memakai atribut ringkas; jaringan sungai tetap memakai atribut asli.
     // textContent mencegah nilai atribut ditafsirkan sebagai HTML.
     function buatPopupWilayah(hasil) {
         const box = document.createElement('div');
@@ -535,7 +560,9 @@
             heading.style.color = konfigurasiSungai[pane] ? '#0575aa' : pane === 'p_das' ? '#d35400' : '#003366';
             heading.textContent = konfigurasiSungai[pane] ? konfigurasiSungai[pane].judul : pane === 'p_das' ? 'Daerah Aliran Sungai (DAS)' : 'Wilayah Sungai (WS)';
             section.appendChild(heading);
-            const attrs = Object.entries(feature.properties || {}).filter(([key, val]) => val !== null && val !== undefined && val !== '');
+            const attrs = pane === 'p_das'
+                ? atributRingkasDAS(feature)
+                : Object.entries(feature.properties || {}).filter(([key, val]) => val !== null && val !== undefined && val !== '');
             if (!attrs.length) {
                 const msg = document.createElement('div');
                 msg.textContent = 'Tidak ada atribut pada data sumber.';
