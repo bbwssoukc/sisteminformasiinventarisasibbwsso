@@ -1,0 +1,55 @@
+{
+  "version": 1,
+  "layers": {
+    "kabupaten": {
+      "total": 25,
+      "files": [
+        {
+          "file": "Batas Kabupaten.geojson",
+          "features": 25,
+          "bytes": 9900706
+        }
+      ]
+    },
+    "kecamatan": {
+      "total": 347,
+      "files": [
+        {
+          "file": "Batas Kecamatan_1.geojson",
+          "features": 319,
+          "bytes": 24068111
+        },
+        {
+          "file": "Batas Kecamatan_2.geojson",
+          "features": 28,
+          "bytes": 1875711
+        }
+      ]
+    },
+    "desa": {
+      "total": 3394,
+      "files": [
+        {
+          "file": "Batas Desa_1.geojson",
+          "features": 981,
+          "bytes": 24113257
+        },
+        {
+          "file": "Batas Desa_2.geojson",
+          "features": 1157,
+          "bytes": 24109428
+        },
+        {
+          "file": "Batas Desa_3.geojson",
+          "features": 1091,
+          "bytes": 24116482
+        },
+        {
+          "file": "Batas Desa_4.geojson",
+          "features": 165,
+          "bytes": 4767941
+        }
+      ]
+    }
+  }
+}
