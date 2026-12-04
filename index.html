@@ -558,6 +558,48 @@
         ];
     }
 
+    // --- POPUP ADMINISTRASI: gunakan atribut sumber yang sama dengan pencarian ---
+    function atributPopupAdministrasi(feature, tingkat) {
+        const a = atributCari(feature, tingkat);
+        const kosong = '— (tidak tersedia)';
+        if (tingkat === 'desa') return [
+            ['Nama Desa/Kelurahan', a.nama || kosong],
+            ['Kecamatan', a.kec || kosong],
+            ['Kabupaten/Kota', a.kab || kosong]
+        ];
+        if (tingkat === 'kecamatan') return [
+            ['Nama Kecamatan', a.nama || kosong],
+            ['Kabupaten/Kota', a.kab || kosong]
+        ];
+        return [['Nama Kabupaten/Kota', a.nama || kosong]];
+    }
+    // Tetap memakai pane pasif; klik marker tidak pernah dicegat oleh poligon.
+    // Jika beberapa tingkat aktif, tampilkan tingkat paling rinci yang terkena klik.
+    function cariPopupAdministrasi(latlng, clickBounds) {
+        for (const tingkat of ['desa', 'kecamatan', 'kabupaten']) {
+            const hasil = [], seen = new Set();
+            for (const [pane, cfg] of Object.entries(konfigurasiAdministrasi)) {
+                if (cfg.tingkat !== tingkat || !cfg.layer || !map.hasLayer(cfg.layer)) continue;
+                cfg.layer.eachLayer(layer => {
+                    const feature = layer.feature;
+                    if (!feature || !feature.geometry) return;
+                    if (layer.getBounds) {
+                        const bounds = layer.getBounds();
+                        if (bounds.isValid() && !bounds.intersects(clickBounds)) return;
+                    }
+                    if (!geometriTerklik(latlng, feature.geometry)) return;
+                    const a = atributCari(feature, tingkat);
+                    const key = JSON.stringify([a.nama, a.kec, a.kab, a.prov, a.kode].map(normalCari));
+                    if (a.nama && seen.has(key)) return;
+                    if (a.nama) seen.add(key);
+                    hasil.push({pane, feature});
+                });
+            }
+            if (hasil.length) return hasil;
+        }
+        return [];
+    }
+
     // DAS memakai atribut ringkas; jaringan sungai tetap memakai atribut asli.
     // textContent mencegah nilai atribut ditafsirkan sebagai HTML.
     function buatPopupWilayah(hasil) {
@@ -565,6 +607,8 @@
         box.className = 'custom-popup wilayah-popup';
         const title = document.createElement('h3');
         title.textContent = hasil.every(h => h.pane === 'p_ws') ? 'Informasi Wilayah Sungai' : hasil.some(h => konfigurasiSungai[h.pane]) ? 'Informasi Sungai / Wilayah' : 'Informasi Wilayah';
+        const adaAdmin = hasil.some(h => konfigurasiAdministrasi[h.pane]);
+        if (adaAdmin) title.textContent = hasil.every(h => konfigurasiAdministrasi[h.pane]) ? 'Informasi Administrasi' : 'Informasi Administrasi / Wilayah';
         box.appendChild(title);
         const body = document.createElement('div');
         body.className = 'wilayah-popup-body';
@@ -584,8 +628,13 @@
             heading.className = 'wilayah-feature-title';
             heading.style.color = konfigurasiSungai[pane] ? '#0575aa' : pane === 'p_das' ? '#d35400' : '#003366';
             heading.textContent = konfigurasiSungai[pane] ? konfigurasiSungai[pane].judul : pane === 'p_das' ? 'Daerah Aliran Sungai (DAS)' : 'Wilayah Sungai (WS)';
+            const admin = konfigurasiAdministrasi[pane];
+            if (admin) {
+                heading.style.color = '#003366';
+                heading.textContent = {desa:'Desa / Kelurahan', kecamatan:'Kecamatan', kabupaten:'Kabupaten / Kota'}[admin.tingkat];
+            }
             section.appendChild(heading);
-            const attrs = pane === 'p_das'
+            const attrs = admin ? atributPopupAdministrasi(feature, admin.tingkat) : pane === 'p_das'
                 ? atributRingkasDAS(feature)
                 : Object.entries(feature.properties || {}).filter(([key, val]) => val !== null && val !== undefined && val !== '');
             if (!attrs.length) {
@@ -645,6 +694,8 @@
                 if (geometriTerklik(e.latlng, feature.geometry)) hasil.push({pane, feature});
             });
         });
+        // Letakkan info administrasi di awal; urutan dan isi popup lama tetap utuh.
+        hasil.unshift(...cariPopupAdministrasi(e.latlng, clickBounds));
         if (hasil.length) {
             hasilPopupWilayah = hasil;
             popupWilayah = L.popup({maxWidth: 320})
@@ -681,7 +732,7 @@
     }).addTo(map);
 
     // --- BATAS ADMINISTRASI GABUNGAN SB DAN POS ---
-    // Layer visual independen: tidak mengubah fiturWilayah, gPKT, atau popup lama.
+    // Pane administrasi tetap pasif; popup memakai deteksi klik peta yang sama.
     const gayaAdministrasi = {
         kabupaten: {color: '#EC4899', weight: 3, opacity: 0.95, fill: false},
         kecamatan: {color: '#FACC15', weight: 2, opacity: 0.95, dashArray: '8,4', fill: false},
@@ -705,6 +756,9 @@
         const cfg = konfigurasiAdministrasi[pane];
         const status = document.getElementById('status_' + pane);
         status.classList.remove('gagal');
+        // Tutup hanya popup yang memuat administrasi agar informasi tidak kedaluwarsa.
+        if (popupWilayah && map.hasLayer(popupWilayah) && hasilPopupWilayah &&
+            hasilPopupWilayah.some(h => konfigurasiAdministrasi[h.pane])) map.closePopup(popupWilayah);
         if (!checkbox.checked) {
             if (cfg.layer && map.hasLayer(cfg.layer)) map.removeLayer(cfg.layer);
             status.textContent = cfg.pending ? 'Sedang memuat (layer nonaktif)' : cfg.layer ? 'Tersimpan di sesi ini' : '';
@@ -723,8 +777,7 @@
                         if (!geometriValid.length) {
                             throw new Error('Tidak ada geometri batas yang valid. Periksa data QGIS.');
                         }
-                        // Canvas untuk data poligon/garis yang banyak. Tidak ada popup
-                        // administrasi agar klik paket, DAS, WS, dan sungai tetap seperti semula.
+                        // Canvas untuk data poligon/garis yang banyak; popup dideteksi oleh klik peta.
                         cfg.layer = L.geoJSON(data, {
                             pane, renderer: L.canvas({pane, padding: 0.1}),
                             style: gayaAdministrasi[cfg.tingkat], interactive: false
