@@ -212,6 +212,20 @@
             .custom-layer-box { min-width: 120px; padding: 6px; font-size: 10px; }
             .layer-row label { gap: 4px; }
         }
+        /* --- LABEL DINAMIS DAS DAN KABUPATEN (tidak menangkap klik) --- */
+        .label-wilayah-icon, .label-wilayah-icon * { pointer-events: none !important; }
+        .label-wilayah-icon {
+            background: transparent; border: 0; display: flex;
+            align-items: center; justify-content: center; white-space: nowrap;
+        }
+        .label-wilayah-text {
+            font-family: Arial, sans-serif; font-weight: 600; line-height: 1.15;
+            letter-spacing: 0; white-space: nowrap;
+            text-shadow: -1px -1px 1px #172016, 1px -1px 1px #172016,
+                -1px 1px 1px #172016, 1px 1px 1px #172016, 0 0 3px #000;
+        }
+        .label-wilayah-das { color: #D35400; }
+        .label-wilayah-kabupaten { color: #FFFFFF; }
     </style>
 </head>
 <body>
@@ -1461,6 +1475,172 @@
             toggleSidebar();
         }
     }
+    // --- TAMBAHAN: LABEL DINAMIS DAS DAN KABUPATEN ---
+    // Tidak mengubah layer, data, popup, urutan layer, atau fungsi pencarian lama.
+    (() => {
+        const paneName = 'p_label_wilayah';
+        const pane = map.createPane(paneName);
+        pane.style.zIndex = 470;
+        pane.style.pointerEvents = 'none';
+        pane.classList.add('passive-vector-pane');
+        const labels = L.layerGroup().addTo(map);
+        const cache = new WeakMap();
+        const measure = document.createElement('canvas').getContext('2d');
+        let frame = null, zooming = false;
+
+        function namaLabel(f, jenis) {
+            const p = Object.create(null);
+            for (const [k,v] of Object.entries(f.properties || {})) p[normalCari(k).replace(/ /g,'')] = v;
+            if (jenis === 'das') {
+                const nama = nilaiNamaCari(p, ['NAMADAS','NAMDAS','NAMA_DAS','DAS','NAMOBJ','NAMA','NAME']);
+                return nama ? 'DAS ' + nama.replace(/^(?:daerah aliran sungai|das)\s+/i,'').trim() : '';
+            }
+            const a = atributCari(f, 'kabupaten');
+            return a.nama.replace(/^kabupaten\s+/i,'Kab. ').trim();
+        }
+        function poligonLabel(g) {
+            if (!g) return [];
+            if (g.type === 'Polygon') return [g.coordinates];
+            if (g.type === 'MultiPolygon') return g.coordinates;
+            if (g.type === 'GeometryCollection') return (g.geometries || []).flatMap(poligonLabel);
+            return [];
+        }
+        function ringInfo(ring) {
+            let w=Infinity, s=Infinity, e=-Infinity, n=-Infinity, area=0;
+            for (let i=0, j=ring.length-1; i<ring.length; j=i++) {
+                const [x,y]=ring[i], [a,b]=ring[j];
+                if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+                w=Math.min(w,x); s=Math.min(s,y); e=Math.max(e,x); n=Math.max(n,y);
+                area += a*y-x*b;
+            }
+            return w<e && s<n ? {w,s,e,n,area:Math.abs(area)/2} : null;
+        }
+        // Pilih titik pada interval di dalam poligon (termasuk memperhitungkan lubang).
+        // Hanya membuat posisi label; tidak mengubah koordinat GeoJSON.
+        function titikInterior(poly, crop) {
+            const {rings,w,s,e,n}=poly;
+            const west=Math.max(w,crop?.w ?? w), east=Math.min(e,crop?.e ?? e);
+            const south=Math.max(s,crop?.s ?? s), north=Math.min(n,crop?.n ?? n);
+            if (!(west<east && south<north)) return [];
+            const hasil=[];
+            for (const t of [.50,.34,.66,.20,.80,.10,.90]) {
+                const y=south+(north-south)*t, xs=[];
+                for (const ring of rings) {
+                    for (let i=0,j=ring.length-1;i<ring.length;j=i++) {
+                        const [ax,ay]=ring[j], [bx,by]=ring[i];
+                        if ((ay>y)!==(by>y)) xs.push(ax+(y-ay)*(bx-ax)/(by-ay));
+                    }
+                }
+                xs.sort((a,b)=>a-b);
+                for(let i=0;i+1<xs.length;i+=2) {
+                    const lo=Math.max(west,xs[i]), hi=Math.min(east,xs[i+1]);
+                    if (hi>lo) hasil.push({lat:y,lng:(lo+hi)/2,score:(hi-lo)*(1-Math.abs(t-.5)*.55)});
+                }
+            }
+            return hasil.sort((a,b)=>b.score-a.score).slice(0,5);
+        }
+        function infoFeature(f, jenis) {
+            if (cache.has(f)) return cache.get(f);
+            const nama=namaLabel(f,jenis);
+            const a=jenis==='kabupaten' ? atributCari(f,jenis) : {};
+            const polys=poligonLabel(f.geometry).filter(r=>r?.[0]?.length>=4).map(rings=>{
+                const b=ringInfo(rings[0]);
+                return b ? {...b,rings} : null;
+            }).filter(Boolean).sort((a,b)=>b.area-a.area);
+            // Cache beberapa titik terbaik pada bagian poligon terbesar.
+            for (const p of polys.slice(0,3)) p.anchors=titikInterior(p);
+            const out={nama,jenis,key:[jenis,normalCari(nama),normalCari(a.prov),normalCari(a.kode)].join('|'),polys};
+            cache.set(f,out); return out;
+        }
+        function bertabrakan(a,b,gap=3) {
+            return a.l<b.r+gap && a.r>b.l-gap && a.t<b.b+gap && a.b>b.t-gap;
+        }
+        function kotakPenghalang() {
+            const el=map.getContainer(), base=el.getBoundingClientRect(), out=[];
+            // Hanya ikon/cluster nyata dan kontrol yang sedang tampak di layar.
+            for (const node of el.querySelectorAll('.leaflet-marker-icon:not(.label-wilayah-icon), .leaflet-control, .leaflet-popup')) {
+                const r=node.getBoundingClientRect();
+                if (r.width>0 && r.height>0 && r.right>base.left && r.left<base.right && r.bottom>base.top && r.top<base.bottom) {
+                    const style=window.getComputedStyle(node);
+                    if(style.visibility==='hidden'||style.display==='none'||Number(style.opacity)===0) continue;
+                    out.push({l:r.left-base.left,r:r.right-base.left,t:r.top-base.top,b:r.bottom-base.top});
+                }
+            }
+            return out;
+        }
+        function dalamCrop(p,c) { return p.e>c.w && p.w<c.e && p.n>c.s && p.s<c.n; }
+        function kandidat(features,jenis,crop) {
+            const groups=new Map();
+            for (const f of features) {
+                if (!f?.geometry) continue;
+                const info=infoFeature(f,jenis);
+                if (!info.nama || !info.polys.length) continue;
+                const visible=info.polys.filter(p=>dalamCrop(p,crop));
+                if (!visible.length) continue;
+                if(!groups.has(info.key)) groups.set(info.key,{nama:info.nama,jenis,polys:[],area:0});
+                const g=groups.get(info.key);
+                for(const p of visible) {
+                    g.polys.push(p);
+                    g.area+=Math.max(0,Math.min(p.e,crop.e)-Math.max(p.w,crop.w))*Math.max(0,Math.min(p.n,crop.n)-Math.max(p.s,crop.s));
+                }
+            }
+            return [...groups.values()].sort((a,b)=>b.area-a.area || a.nama.localeCompare(b.nama,'id'));
+        }
+        function render() {
+            frame=null;
+            if(zooming) return;
+            labels.clearLayers();
+            const z=map.getZoom(), size=map.getSize();
+            if(z<9 || size.x<60 || size.y<60 || !map.getContainer().getClientRects().length) { pane.style.visibility='hidden'; return; }
+            const bounds=map.getBounds(), crop={w:bounds.getWest(),e:bounds.getEast(),s:bounds.getSouth(),n:bounds.getNorth()};
+            const das=map.hasLayer(gDAS) ? kandidat(fiturWilayah.p_das.map(v=>v.feature),'das',crop) : [];
+            const cfg=konfigurasiAdministrasi.p_kab_gab;
+            const kab=cfg?.layer && map.hasLayer(cfg.layer) ? kandidat((cfg.dataSpasial?.features || cfg.layer.getLayers().map(l=>l.feature)),'kabupaten',crop) : [];
+            // Seimbangkan dua jenis label, mulai dari wilayah yang paling luas pada layar.
+            const list=[];
+            for(let i=0;i<Math.max(das.length,kab.length);i++) { if(kab[i]) list.push(kab[i]); if(das[i]) list.push(das[i]); }
+            const font=z<=10?10:z<=12?11:z<=14?12:13;
+            const batas=z===9?14:z===10?24:z<=12?40:60;
+            const max=Math.min(batas,Math.max(1,Math.floor(size.x*size.y/(z<=10?20000:14000))));
+            const obstacles=kotakPenghalang();
+            if(measure) measure.font='600 '+font+'px Arial';
+            let count=0;
+            for(const g of list) {
+                if(count>=max) break;
+                const width=Math.ceil(measure?measure.measureText(g.nama).width:g.nama.length*font*.65)+6;
+                const height=Math.ceil(font*1.15)+5;
+                const boxAt=p=>({l:p.x-width/2,r:p.x+width/2,t:p.y-height/2,b:p.y+height/2});
+                const cocok=p=>{const b=boxAt(p); return b.l>=5&&b.t>=5&&b.r<=size.x-5&&b.b<=size.y-5&&!obstacles.some(o=>bertabrakan(b,o));};
+                let chosen=null;
+                for(const poly of g.polys.sort((a,b)=>b.area-a.area).slice(0,3)) {
+                    // Jika anchor utama di luar layar/tertutup, coba titik di bagian poligon yang tampak.
+                    const awal=poly.anchors || (poly.anchors=titikInterior(poly));
+                    const coba=points=>points.find(a=>cocok(map.latLngToContainerPoint([a.lat,a.lng])));
+                    chosen=coba(awal);
+                    if(!chosen) chosen=coba(titikInterior(poly,crop));
+                    if(chosen) break;
+                }
+                if(!chosen) continue;
+                const span=document.createElement('span');
+                span.className='label-wilayah-text label-wilayah-'+g.jenis;
+                span.style.fontSize=font+'px'; span.textContent=g.nama;
+                const icon=L.divIcon({className:'label-wilayah-icon',html:span,iconSize:[width,height],iconAnchor:[width/2,height/2]});
+                L.marker([chosen.lat,chosen.lng],{pane:paneName,icon,interactive:false,keyboard:false,bubblingMouseEvents:false}).addTo(labels);
+                obstacles.push(boxAt(map.latLngToContainerPoint([chosen.lat,chosen.lng]))); count++;
+            }
+            pane.style.visibility='visible';
+        }
+        function jadwal() { if(frame===null) frame=requestAnimationFrame(render); }
+        map.on('zoomstart',()=>{zooming=true;pane.style.visibility='hidden';});
+        map.on('zoomend',()=>{zooming=false;jadwal();});
+        map.on('moveend resize popupopen popupclose',jadwal);
+        map.on('layeradd layerremove',e=>{
+            const kab=konfigurasiAdministrasi.p_kab_gab?.layer;
+            if(e.layer===gDAS||e.layer===gPKT||e.layer===kab) jadwal();
+        });
+        gPKT.on('animationend spiderfied unspiderfied layeradd layerremove',jadwal);
+        jadwal();
+    })();
 </script>
 </body>
 </html>
