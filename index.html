@@ -114,6 +114,11 @@
         .popup-info { font-size: 12px; line-height: 1.5; color: #333; margin-bottom: 8px; }
         .popup-info b { color: var(--pu-blue); }
 
+        /* Tombol dokumen pada popup titik paket */
+        .leaflet-popup-content a.paket-drive-link { display: block; box-sizing: border-box; margin-top: 10px; padding: 9px 10px; border-radius: 5px; background: var(--pu-blue); color: #fff; text-align: center; text-decoration: none; font-size: 12px; font-weight: bold; line-height: 1.4; }
+        .leaflet-popup-content a.paket-drive-link:hover { background: var(--pu-yellow); color: var(--pu-blue); }
+        .leaflet-popup-content a.paket-drive-link:focus-visible { outline: 2px solid var(--pu-blue); outline-offset: 2px; }
+
         /* Poligon hanya visual; interaksi wilayah ditangani melalui klik peta. */
         .leaflet-p_ws-pane, .leaflet-p_das-pane,
         .leaflet-p_ws-pane *, .leaflet-p_das-pane * { pointer-events: none !important; }
@@ -1144,6 +1149,20 @@
         }
     });
 
+    // LINK_DRIVE bersifat opsional; hanya tautan HTTP/HTTPS yang dapat dibuka.
+    function buatLinkDokumenPaket(rawLink) {
+        const nilai = String(rawLink == null ? '' : rawLink).trim();
+        if (!nilai) return '';
+        try {
+            const url = new URL(nilai);
+            if (!['https:', 'http:'].includes(url.protocol) || !url.hostname || url.username || url.password) return '';
+            const href = url.href.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+            return `<a class="paket-drive-link" href="${href}" target="_blank" rel="noopener noreferrer">📂 Buka Dokumen Paket ↗</a>`;
+        } catch (err) {
+            return '';
+        }
+    }
+
     function buildUI(data) {
         const container = document.getElementById('menu-container');
         const perPeriode = {}; 
@@ -1168,13 +1187,14 @@
                 let marker = null;
 
                 if (hasCoords) {
+                    const linkDokumen = buatLinkDokumenPaket(item.link_drive);
                     const popupBody = `
                         <div class="custom-popup">
                             <h3>${judul}</h3>
                             <div class="popup-info">
                                 <b>📅 Tahun:</b> ${thn}<br>
                                 <b>🏗️ Jenis Infrastruktur:</b> ${tipe}
-                            </div>
+                            </div>${linkDokumen ? `\n                            ${linkDokumen}` : ''}
                         </div>`;
 
                     marker = L.marker([lat, lng], {pane: 'p_pkt', bubblingMouseEvents: false}).bindPopup(popupBody);
