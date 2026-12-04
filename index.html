@@ -161,6 +161,14 @@
         .sungai-status { display: block; margin-left: 23px; font-size: 10px; color: #555; max-width: 175px; overflow-wrap: anywhere; }
         .sungai-status.gagal { color: #b42318; }
 
+        /* TAMBAHAN: panel batas administrasi */
+        .admin-subpanel { margin: 6px 0 0 8px; }
+        .admin-subpanel summary { font-size: 11px; }
+        .admin-row { margin: 5px 0 0 8px; }
+        .admin-row label { display: flex; align-items: center; gap: 5px; cursor: pointer; }
+        .admin-swatch { display: inline-block; width: 18px; flex: 0 0 18px; margin-left: auto; }
+        .admin-list { max-height: 34vh; overflow-y: auto; }
+
         /* LAYER CONTROL */
         .custom-layer-box { background: white; padding: 8px 10px; border-radius: 6px; box-shadow: 0 2px 8px rgba(0,0,0,0.2); font-size: 11px; min-width: 150px; border: 1px solid #ddd; }
         .layer-row { display: flex; justify-content: space-between; align-items: center; padding: 5px 0; border-bottom: 1px solid #eee; }
@@ -655,6 +663,90 @@
         }
     }).addTo(map);
 
+    // --- TAMBAHAN: BATAS ADMINISTRASI SB DAN POS ---
+    // Layer visual independen: tidak mengubah fiturWilayah, gPKT, atau popup lama.
+    const gayaAdministrasi = {
+        kabupaten: {color: '#EC4899', weight: 3, opacity: 0.95, fill: false},
+        kecamatan: {color: '#FACC15', weight: 2, opacity: 0.95, dashArray: '8,4', fill: false},
+        desa: {color: '#F1F5F9', weight: 1, opacity: 0.9, dashArray: '3,3', fill: false}
+    };
+    const konfigurasiAdministrasi = {
+        p_kab_sb: {url: 'data/Batas%20Kab%20SB.geojson', tingkat: 'kabupaten', ws: 'SB', z: 416},
+        p_kec_sb: {url: 'data/Batas%20Kec%20SB.geojson', tingkat: 'kecamatan', ws: 'SB', z: 414},
+        p_desa_sb: {url: 'data/Batas%20Desa%20SB.geojson', tingkat: 'desa', ws: 'SB', z: 412},
+        p_kab_pos: {url: 'data/Batas%20Kab%20POS.geojson', tingkat: 'kabupaten', ws: 'POS', z: 415},
+        p_kec_pos: {url: 'data/Batas%20Kec%20POS.geojson', tingkat: 'kecamatan', ws: 'POS', z: 413},
+        p_desa_pos: {url: 'data/Batas%20Desa%20POS.geojson', tingkat: 'desa', ws: 'POS', z: 411}
+    };
+    Object.entries(konfigurasiAdministrasi).forEach(([pane, cfg]) => {
+        const el = map.createPane(pane);
+        el.style.zIndex = cfg.z;
+        el.style.pointerEvents = 'none';
+        el.classList.add('passive-vector-pane');
+        cfg.layer = null;
+        cfg.pending = null;
+    });
+
+    async function toggleAdministrasi(pane, checkbox) {
+        const cfg = konfigurasiAdministrasi[pane];
+        const status = document.getElementById('status_' + pane);
+        status.classList.remove('gagal');
+        if (!checkbox.checked) {
+            if (cfg.layer && map.hasLayer(cfg.layer)) map.removeLayer(cfg.layer);
+            status.textContent = cfg.pending ? 'Sedang memuat (layer nonaktif)' : cfg.layer ? 'Tersimpan di sesi ini' : '';
+            return;
+        }
+        status.textContent = 'Memuat data...';
+        try {
+            if (!cfg.layer) {
+                if (!cfg.pending) {
+                    cfg.pending = (async () => {
+                        const response = await fetch(cfg.url);
+                        if (!response.ok) throw new Error('HTTP ' + response.status);
+                        const data = await response.json();
+                        if (!data || data.type !== 'FeatureCollection' || !Array.isArray(data.features)) {
+                            throw new Error('Format harus GeoJSON FeatureCollection');
+                        }
+                        // Canvas untuk data poligon/garis yang banyak. Tidak ada popup
+                        // administrasi agar klik paket, DAS, WS, dan sungai tetap seperti semula.
+                        cfg.layer = L.geoJSON(data, {
+                            pane, renderer: L.canvas({pane, padding: 0.1}),
+                            style: gayaAdministrasi[cfg.tingkat], interactive: false
+                        });
+                        cfg.jumlah = data.features.length;
+                    })().finally(() => { cfg.pending = null; });
+                }
+                await cfg.pending;
+            }
+            if (checkbox.checked) {
+                if (!map.hasLayer(cfg.layer)) cfg.layer.addTo(map);
+                status.textContent = cfg.jumlah.toLocaleString('id-ID') + ' fitur';
+            } else {
+                status.textContent = 'Tersimpan di sesi ini';
+            }
+        } catch (err) {
+            if (cfg.layer && map.hasLayer(cfg.layer)) map.removeLayer(cfg.layer);
+            cfg.layer = null;
+            checkbox.checked = false;
+            status.textContent = 'Gagal memuat. Cek file, lalu centang lagi.';
+            status.classList.add('gagal');
+            console.error('Gagal memuat ' + cfg.url, err);
+        }
+    }
+
+    function buatKontrolAdministrasi() {
+        const wilayah = {SB: 'WS Serayu Bogowonto', POS: 'WS Progo Opak Serang'};
+        const label = {kabupaten: 'Batas Kabupaten', kecamatan: 'Batas Kecamatan', desa: 'Batas Desa'};
+        return Object.entries(wilayah).map(([ws, judul]) => `
+            <details class="admin-subpanel" open>
+                <summary>${judul}</summary>
+                ${Object.entries(konfigurasiAdministrasi).filter(([, cfg]) => cfg.ws === ws).map(([pane, cfg]) => {
+                    const style = gayaAdministrasi[cfg.tingkat];
+                    return `<div class="admin-row"><label><input type="checkbox" onchange="toggleAdministrasi('${pane}', this)"> ${label[cfg.tingkat]}<span class="admin-swatch" style="border-top:${style.weight}px ${style.dashArray ? 'dashed' : 'solid'} ${style.color}"></span></label><small class="sungai-status" id="status_${pane}" aria-live="polite"></small></div>`;
+                }).join('')}
+            </details>`).join('');
+    }
+
     // --- 2. LAYER CONTROL ---
     const LControl = L.Control.extend({
         options: { position: 'topright' },
@@ -672,6 +764,10 @@
                     <summary>Data Penunjang DAS</summary>
                     <div class="sungai-row"><label><input type="checkbox" onchange="toggleSungai('p_sungai_pos', this)"> Sungai / Saluran WS POS</label><small class="sungai-status" id="status_p_sungai_pos" aria-live="polite"></small></div>
                     <div class="sungai-row"><label><input type="checkbox" onchange="toggleSungai('p_sungai_sb', this)"> Sungai / Saluran WS SB</label><small class="sungai-status" id="status_p_sungai_sb" aria-live="polite"></small></div>
+                </details>
+                <details class="penunjang-panel">
+                    <summary>Batas Administrasi</summary>
+                    <div class="admin-list">${buatKontrolAdministrasi()}</div>
                 </details>
             `;
             return div;
