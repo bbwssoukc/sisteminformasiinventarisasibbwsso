@@ -636,7 +636,7 @@
             section.appendChild(heading);
             const attrs = admin ? atributPopupAdministrasi(feature, admin.tingkat) : pane === 'p_das'
                 ? atributRingkasDAS(feature)
-                : Object.entries(feature.properties || {}).filter(([key, val]) => val !== null && val !== undefined && val !== '');
+                : Object.entries(feature.properties || {}).filter(([key, val]) => key.toLowerCase() !== 'path' && val !== null && val !== undefined && val !== '');
             if (!attrs.length) {
                 const msg = document.createElement('div');
                 msg.textContent = 'Tidak ada atribut pada data sumber.';
