@@ -169,6 +169,16 @@
         .admin-swatch { display: inline-block; width: 18px; flex: 0 0 18px; margin-left: auto; }
         .admin-list { max-height: 34vh; overflow-y: auto; }
 
+        /* PENCARIAN SPASIAL - sidebar */
+        .search-mode {width:100%; margin-bottom:6px; padding:6px; border:1px solid #d9e1eb; border-radius:5px; font-size:12px; color:#003366; background:white;}
+        .search-action {border:0; background:#ffcc00; color:#003366; font-weight:700; border-radius:4px; padding:8px; cursor:pointer; font-size:12px; flex-shrink:0;}
+        .search-clear {background:white; padding:8px 9px;}
+        .spatial-status {font-size:11px; color:white; margin-top:6px; line-height:1.4; overflow-wrap:anywhere;}
+        .spatial-results {max-height:28vh; overflow-y:auto; margin-top:4px;}
+        .spatial-result {display:block; width:100%; background:white; color:#003366; border:1px solid #dce4ed; border-radius:4px; padding:7px 8px; margin-top:4px; text-align:left; cursor:pointer; overflow-wrap:anywhere;}
+        .spatial-result strong {display:block; font-size:12px;}
+        .spatial-result small {display:block; font-size:10px; color:#536273; margin-top:3px;}
+        .spatial-result:hover, .spatial-result.terpilih {border-color:#39ff14; background:#e9fce7;}
         /* LAYER CONTROL */
         .custom-layer-box { background: white; padding: 8px 10px; border-radius: 6px; box-shadow: 0 2px 8px rgba(0,0,0,0.2); font-size: 11px; min-width: 150px; border: 1px solid #ddd; }
         .layer-row { display: flex; justify-content: space-between; align-items: center; padding: 5px 0; border-bottom: 1px solid #eee; }
@@ -241,10 +251,22 @@
     
     <div class="sidebar">
         <div class="sidebar-header">
-            <div style="display: flex; gap: 8px; align-items: center;">
-                <input type="text" id="searchInput" autocomplete="off" class="search-box" placeholder="🔍 Cari nama, tahun, jenis..." onkeyup="filterMenu()">
+            <select id="searchMode" class="search-mode" aria-label="Kategori pencarian">
+                <option value="auto">Pencarian otomatis</option>
+                <option value="paket">Paket pekerjaan</option>
+                <option value="kabupaten">Kabupaten / Kota</option>
+                <option value="kecamatan">Kecamatan</option>
+                <option value="desa">Desa / Kelurahan</option>
+                <option value="sungai">Sungai / Saluran</option>
+            </select>
+            <div style="display: flex; gap: 5px; align-items: center;">
+                <input type="text" id="searchInput" autocomplete="off" class="search-box" style="min-width:0;flex:1" placeholder="🔍 Cari paket / lokasi / sungai" aria-label="Kata kunci pencarian">
+                <button type="button" class="search-action" id="spatialGo">Cari</button>
+                <button type="button" class="search-action search-clear" id="spatialClear" title="Hapus pencarian" aria-label="Hapus pencarian">×</button>
                 <button class="close-sidebar-btn" onclick="toggleSidebar()">✖</button>
             </div>
+            <div class="spatial-status" id="spatialStatus" role="status" hidden></div>
+            <div class="spatial-results" id="spatialResults"></div>
         </div>
         <div class="menu-container" id="menu-container">
             
@@ -361,12 +383,7 @@
             if (!cfg.loaded) {
                 if (!cfg.pending) {
                     cfg.pending = (async () => {
-                        const response = await fetch(cfg.url);
-                        if (!response.ok) throw new Error('HTTP ' + response.status);
-                        const data = await response.json();
-                        if (data.type !== 'FeatureCollection' || !Array.isArray(data.features)) {
-                            throw new Error('Format harus GeoJSON FeatureCollection');
-                        }
+                        const data = await muatSumberSpasial(cfg);
                         cfg.layer.addData(data);
                         cfg.loaded = true;
                     })().catch(err => {
@@ -701,22 +718,8 @@
             if (!cfg.layer) {
                 if (!cfg.pending) {
                     cfg.pending = (async () => {
-                        // Desa: dua bagian, kabupaten/kecamatan: satu file seperti semula.
-                        const urls = cfg.urls || [cfg.url];
-                        const data = {type: 'FeatureCollection', features: []};
-                        for (const url of urls) {
-                            const response = await fetch(url, {cache: 'no-store'});
-                            if (!response.ok) throw new Error('HTTP ' + response.status + ': ' + decodeURI(url));
-                            const bagian = await response.json();
-                            if (!bagian || bagian.type !== 'FeatureCollection' || !Array.isArray(bagian.features)) {
-                                throw new Error('Format harus GeoJSON FeatureCollection: ' + decodeURI(url));
-                            }
-                            if (!bagian.features.length) {
-                                throw new Error('GeoJSON kosong (0 fitur): ' + decodeURI(url));
-                            }
-                            // Hindari batas jumlah argumen JavaScript pada data besar.
-                            for (const fitur of bagian.features) data.features.push(fitur);
-                        }
+                        // Gunakan data bersama pencarian spasial (tetap dua bagian untuk desa).
+                        const data = await muatSumberSpasial(cfg);
                         const geometriValid = data.features.filter(f => f && f.geometry &&
                             ['Polygon', 'MultiPolygon', 'LineString', 'MultiLineString'].includes(f.geometry.type) &&
                             Array.isArray(f.geometry.coordinates) && f.geometry.coordinates.length > 0);
@@ -751,6 +754,8 @@
         } catch (err) {
             if (cfg.layer && map.hasLayer(cfg.layer)) map.removeLayer(cfg.layer);
             cfg.layer = null;
+            cfg.dataSpasial = null;
+            cfg.indeksCari = null;
             checkbox.checked = false;
             status.textContent = 'Gagal: ' + (err.message || String(err)) + ' Centang lagi setelah diperbaiki.';
             status.classList.add('gagal');
@@ -812,6 +817,219 @@
         let z = 460; rows.forEach(r => { map.getPane(r.dataset.pane).style.zIndex = z; z--; });
         if (popupWilayah && map.hasLayer(popupWilayah)) map.closePopup(popupWilayah);
     }
+
+    // --- TAMBAHAN: PENCARIAN SPASIAL (INDEPENDEN DARI CHECKBOX LAYER) ---
+    // Cache bersama dengan loader layer: tidak mengunduh ulang data yang sudah dibaca.
+    async function muatSumberSpasial(cfg) {
+        if (cfg.dataSpasial) return cfg.dataSpasial;
+        if (!cfg.pendingSpasial) {
+            cfg.pendingSpasial = (async () => {
+                const data = {type:'FeatureCollection', features:[]};
+                for (const url of (cfg.urls || [cfg.url])) {
+                    const res = await fetch(url, {cache:'no-store'});
+                    if (!res.ok) throw new Error('HTTP '+res.status+': '+decodeURI(url));
+                    const bagian = await res.json();
+                    if (bagian?.type !== 'FeatureCollection' || !Array.isArray(bagian.features) || !bagian.features.length) {
+                        throw new Error('GeoJSON kosong/tidak valid: '+decodeURI(url));
+                    }
+                    for (const f of bagian.features) data.features.push(f);
+                }
+                cfg.dataSpasial = data;
+                return data;
+            })().finally(() => {cfg.pendingSpasial = null;});
+        }
+        return cfg.pendingSpasial;
+    }
+
+    const jenisCari = {kabupaten:'Kabupaten/Kota', kecamatan:'Kecamatan', desa:'Desa/Kelurahan', sungai:'Sungai/Saluran'};
+    const namaWSCari = {SB:'WS Serayu Bogowonto', POS:'WS Progo Opak Serang'};
+    const kolomNamaCari = {
+        kabupaten:['WADMKK','NAMAKABUPATEN','NAMAKABUP','NAMAKAB','NAMAKABKOTA','KABUPATEN','KABKOTA','KABUPATENKOTA','KABKOT','NAMA KOTA','KAB_NAME','KABUPATEN_1','WADMKK_1'],
+        kecamatan:['WADMKC','NAMAKECAMATAN','NAMAKECAM','NAMAKEC','KECAMATAN','KECAM','KEC','KEC_NAME','WADMKC_1'],
+        desa:['WADMKD','NAMADESA','NAMAKELURAHAN','NAMADESAKEL','DESAKELURAHAN','DESA','KELURAHAN','DESAKEL','DESA_NAME','WADMKD_1'],
+        sungai:['NAMASUNGAI','NAMA_SUNGA','NAMASUNGA','NAMASUNG','NAMA_SUN','NMSUNGAI','SUNGAI','SUNGAI_NAM','NAMA_KALI','NAMA_RIVER','RIVER_NAME','RIVERNAME','RIVER','NAMA_SALURAN','NAMA_SALUR','NAMASALUR','NAMA_UNSUR','NAMOBJ','NAMOBJ_1','NAMA','NAME','GN_NAME','TOPONIM']
+    };
+    const generikNamaCari = ['NAMOBJ','NAMOBJ_1','NAMA','NAME','NAMA_WILAYAH','NAMA_UNSUR','TOPONIM'];
+    const kolomKodeCari = {kabupaten:['KDPKAB','KDPKABU','KODEKAB','KODEKABUPATEN','KODEKABKOTA','KDBBPS','KDWKAB'], kecamatan:['KDCPUM','KDKEC','KODEKEC','KODEKECAMATAN','KDWKEC'], desa:['KDEPUM','KDDESA','KODEDESA','KODEKELURAHAN','KDWDS']};
+    function normalCari(v) {
+        return String(v ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
+    }
+    function bersihNamaCari(v, jenis) {
+        const t = normalCari(v);
+        const awalan = {kabupaten:/^(?:kabupaten|kab|kota)\s+/, kecamatan:/^(?:kecamatan|kec)\s+/, desa:/^(?:desa|kelurahan|kel)\s+/, sungai:/^(?:sungai|kali|river|sgr|sg|saluran)\s+/};
+        return t.replace(awalan[jenis], '').replace(jenis==='sungai'?/\s+(?:sungai|kali|river|saluran)$/:/$^/,'').trim();
+    }
+    function nilaiNamaCari(props, daftar) {
+        for (const kolom of daftar) {
+            const v = props[normalCari(kolom).replace(/ /g,'')];
+            if (typeof v !== 'string' && typeof v !== 'number') continue;
+            const s = String(v).trim();
+            if (s && !/^(?:[-_]+|0|null|none|nan|n\/a|tidak ada|tanpa nama|unknown|unnamed|sungai|saluran|kali)$/i.test(s)) return s;
+        }
+        return '';
+    }
+    function atributCari(f, jenis) {
+        const p = Object.create(null);
+        for (const [k,v] of Object.entries(f.properties || {})) p[normalCari(k).replace(/ /g,'')] = v;
+        let nama = nilaiNamaCari(p, kolomNamaCari[jenis]);
+        if (!nama && jenis !== 'sungai') nama = nilaiNamaCari(p, generikNamaCari);
+        if (!nama && jenis === 'sungai') {
+            // Cadangan nama field SHP yang terpotong (10 karakter), tidak mencari seluruh atribut bebas.
+            const field = Object.keys(p).find(k => /^(?:nama|nm)(?:sung|salur|kali|river)/.test(k) && nilaiNamaCari(p,[k]));
+            if (field) nama = nilaiNamaCari(p,[field]);
+        }
+        return {nama, kab: nilaiNamaCari(p,kolomNamaCari.kabupaten), kec: nilaiNamaCari(p,kolomNamaCari.kecamatan), prov: nilaiNamaCari(p,['WADMPR','PROVINSI','NAMAPROVINSI','PROV_NAME']), kode: nilaiNamaCari(p,kolomKodeCari[jenis] || [])};
+    }
+    function bacaQueryCari(teks, mode) {
+        const t = normalCari(teks);
+        const prefix = /^(kabupaten|kab|kota|kecamatan|kec|desa|kelurahan|kel|sungai|kali|saluran|river|paket)\s+(.+)$/i.exec(t);
+        const petaJenis = {kabupaten:'kabupaten',kab:'kabupaten',kota:'kabupaten',kecamatan:'kecamatan',kec:'kecamatan',desa:'desa',kelurahan:'desa',kel:'desa',sungai:'sungai',kali:'sungai',saluran:'sungai',river:'sungai',paket:'paket'};
+        const jenis = mode==='auto' ? (prefix ? petaJenis[prefix[1]] : 'auto') : mode;
+        const nama = prefix && petaJenis[prefix[1]]===jenis ? prefix[2] : t;
+        return {jenis,nama,explicit:mode!=='auto'||!!prefix};
+    }
+    function sumberCari(jenis) {
+        if (jenis === 'sungai') return Object.entries(konfigurasiSungai).map(([pane,cfg])=>({pane,cfg,ws:pane.endsWith('_sb')?'SB':'POS'}));
+        return Object.entries(konfigurasiAdministrasi).filter(([,cfg])=>cfg.tingkat===jenis).map(([pane,cfg])=>({pane,cfg,ws:cfg.ws}));
+    }
+    // Indeks nama dibangun sekali per sumber; tidak membuat layer Leaflet untuk seluruh data.
+    async function indeksSumberCari(sumber,jenis) {
+        const {cfg} = sumber;
+        if (cfg.indeksCari) return cfg.indeksCari;
+        const data = await muatSumberSpasial(cfg);
+        if (cfg.indeksCari) return cfg.indeksCari;
+        const entries=[];
+        for (const f of data.features) {
+            if (!f?.geometry) continue;
+            const a=atributCari(f,jenis), key=bersihNamaCari(a.nama,jenis);
+            if (key) entries.push({f,a,key});
+        }
+        return cfg.indeksCari = {entries, total:data.features.length, fields:[...new Set(data.features.slice(0,30).flatMap(f=>Object.keys(f?.properties||{})))]};
+    }
+    function peringkatCari(key, q) {
+        if (!q) return 0;
+        if (key === q) return 3;
+        if (key.startsWith(q+' ')) return 2;
+        if (key.includes(q)) return 1;
+        return 0;
+    }
+    function kelompokHasilCari(items) {
+        const groups=new Map();
+        for (const {f,a,key,ws,jenis,score} of items) {
+            const kab=bersihNamaCari(a.kab,'kabupaten'), kec=bersihNamaCari(a.kec,'kecamatan'), prov=normalCari(a.prov);
+            // Sungai: gabungkan semua segmen bernama sama per WS. Administrasi:
+            // gunakan nama induk/kode jika tersedia, jika tidak gunakan WS untuk membatasi ambiguitas.
+            const identitas = jenis==='sungai' ? ws : jenis==='kabupaten' ? (prov || 'kab') : jenis==='kecamatan' ? (kab || a.kode || ws) : ([kab,kec].filter(Boolean).join('/') || a.kode || ws);
+            const tipeKab = jenis==='kabupaten' ? (normalCari(a.nama).match(/^(kabupaten|kab|kota)\s+/)?.[1] || '').replace(/^kab$/,'kabupaten') : '';
+            const id=[jenis,key,identitas,tipeKab,jenis!=='sungai'&&a.kode?normalCari(a.kode):''].join('|');
+            if (!groups.has(id)) groups.set(id,{jenis,nama:a.nama,kab:a.kab,kec:a.kec,prov:a.prov,ws:new Set(),features:[],score});
+            const g=groups.get(id); g.ws.add(ws); g.features.push(f); g.score=Math.max(g.score,score);
+        }
+        return [...groups.values()].sort((a,b)=>b.score-a.score || a.nama.localeCompare(b.nama,'id') || a.kab.localeCompare(b.kab,'id'));
+    }
+    const paneCari = map.createPane('p_hasil_cari');
+    paneCari.style.zIndex=465;
+    paneCari.style.pointerEvents='none';
+    paneCari.classList.add('passive-vector-pane');
+    const rendererCari = L.canvas({pane:'p_hasil_cari',padding:0.1});
+    let highlightCari=null, versiCari=0, timerCari=null, pencarianSpasialAktif=false;
+    const inputCari=document.getElementById('searchInput');
+    const modeCari=document.getElementById('searchMode');
+    const hasilCari=document.getElementById('spatialResults');
+    const statusCari=document.getElementById('spatialStatus');
+    function hapusHighlightCari() {
+        if (highlightCari) {map.removeLayer(highlightCari); highlightCari=null;}
+    }
+    function infoCari(pesan) {statusCari.textContent=pesan; statusCari.hidden=!pesan;}
+    function resetHasilCari() {hasilCari.replaceChildren(); hapusHighlightCari(); infoCari('');}
+    function labelHasilCari(g) {
+        const detail=[];
+        if (g.jenis==='desa' && g.kec) detail.push('Kec. '+g.kec);
+        if (g.jenis!=='kabupaten' && g.jenis!=='sungai' && g.kab) detail.push('Kab/Kota '+g.kab);
+        if (g.jenis==='kabupaten' && g.prov) detail.push(g.prov);
+        detail.push([...g.ws].map(w=>namaWSCari[w]).join(' / '));
+        if (g.jenis==='sungai') detail.push(g.features.length+' fitur/segmen');
+        return detail.join(' · ');
+    }
+    function tampilkanHighlightCari(g,button) {
+        hapusHighlightCari();
+        pencarianSpasialAktif=true; filterMenu();
+        try {
+            const layer=L.geoJSON({type:'FeatureCollection',features:g.features},{
+                pane:'p_hasil_cari',renderer:rendererCari,interactive:false,
+                style:f=>({color:'#39FF14',weight:g.jenis==='sungai'?5:3.5,opacity:1,fillColor:'#39FF14',fillOpacity:g.jenis==='sungai'?0:0.22,fill:g.jenis!=='sungai'&&/Polygon/.test(f.geometry.type),lineCap:'round',lineJoin:'round'}),
+                pointToLayer:(f,latlng)=>L.circleMarker(latlng,{pane:'p_hasil_cari',renderer:rendererCari,interactive:false,radius:6,color:'#39FF14',fillOpacity:.8})
+            });
+            const bounds=layer.getBounds();
+            if (!bounds.isValid() || bounds.getWest() < -180 || bounds.getEast()>180 || bounds.getSouth() < -90 || bounds.getNorth()>90) throw new Error('Koordinat hasil tidak valid (periksa EPSG:4326).');
+            highlightCari=layer.addTo(map);
+            if (popupWilayah && map.hasLayer(popupWilayah)) map.closePopup(popupWilayah);
+            if (window.innerWidth<=768) document.querySelector('.sidebar').classList.remove('open');
+            map.stop(); map.invalidateSize({pan:false});
+            map.fitBounds(bounds,{paddingTopLeft:[25,35],paddingBottomRight:[35,35],maxZoom:g.jenis==='kabupaten'?12:g.jenis==='kecamatan'?14:16,animate:false});
+            hasilCari.querySelectorAll('button').forEach(b=>b.classList.toggle('terpilih',b===button));
+            infoCari(jenisCari[g.jenis]+': '+g.nama+' · '+g.features.length+' fitur disorot.');
+        } catch(err) {hapusHighlightCari(); infoCari('Gagal menampilkan: '+err.message); console.error(err);}
+    }
+    async function jalankanCariSpasial() {
+        clearTimeout(timerCari);
+        const versi=++versiCari, q=bacaQueryCari(inputCari.value,modeCari.value);
+        resetHasilCari(); pencarianSpasialAktif=false; filterMenu();
+        if (q.jenis==='paket' || q.nama.length<2) {pencarianSpasialAktif=false; filterMenu(); return;}
+        infoCari('Mencari data spasial… (pemuatan pertama dapat lebih lama)');
+        const jenisList=q.jenis==='auto'?Object.keys(jenisCari):[q.jenis];
+        const items=[], gagal=[], tanpaNama=[];
+        // Dua sumber (SB/POS) per jenis; batasi beban jaringan dan parsing.
+        for (const jenis of jenisList) {
+            const hasil=await Promise.allSettled(sumberCari(jenis).map(async s=>({s,idx:await indeksSumberCari(s,jenis)})));
+            if (versi!==versiCari) return;
+            for (const h of hasil) {
+                if(h.status==='rejected'){gagal.push(h.reason?.message||String(h.reason));continue;}
+                const {s,idx}=h.value, nama=bersihNamaCari(q.nama,jenis);
+                if (!idx.entries.length) tanpaNama.push(jenisCari[jenis]+' '+s.ws+' (kolom: '+idx.fields.join(', ')+')');
+                for(const e of idx.entries){const score=peringkatCari(e.key,nama);if(score) items.push({...e,jenis,ws:s.ws,score});}
+            }
+        }
+        if (versi!==versiCari) return;
+        const groups=kelompokHasilCari(items);
+        const catatan=[gagal.length?gagal.length+' sumber gagal dimuat':'',tanpaNama.length?tanpaNama.length+' sumber tanpa kolom nama yang dikenali':''].filter(Boolean).join('; ');
+        if(gagal.length||tanpaNama.length) console.warn('Pencarian spasial:',gagal,tanpaNama);
+        if (!groups.length) {infoCari('Tidak ada hasil spasial untuk “'+q.nama+'”.'+(catatan?' '+catatan+'. Lihat Console (F12).':''));return;}
+        const exact=groups.filter(g=>g.score===3);
+        const ditampilkan=groups.slice(0,60);
+        const buttons=[];
+        for(const g of ditampilkan){
+            const b=document.createElement('button'); b.type='button'; b.className='spatial-result';
+            const title=document.createElement('strong'); title.textContent=jenisCari[g.jenis]+': '+g.nama;
+            const sub=document.createElement('small'); sub.textContent=labelHasilCari(g);
+            b.append(title,sub);b.addEventListener('click',()=>tampilkanHighlightCari(g,b));hasilCari.append(b);buttons.push(b);
+        }
+        if (exact.length===1 || groups.length===1) {
+            const g=exact[0]||groups[0]; tampilkanHighlightCari(g,buttons[ditampilkan.indexOf(g)]);
+            if(catatan) infoCari(statusCari.textContent+' '+catatan+'.');
+        } else {
+            infoCari(groups.length+' hasil. Pilih lokasi yang dimaksud.'+(groups.length>60?' Persempit kata kunci (60 hasil pertama ditampilkan).':'')+(catatan?' '+catatan+'.':''));
+        }
+    }
+    function nilaiFilterPaket() {
+        const q=bacaQueryCari(inputCari.value,modeCari.value);
+        if(pencarianSpasialAktif || (q.jenis!=='auto' && q.jenis!=='paket')) return '';
+        // Pertahankan pencarian substring asli (termasuk tahun, spasi dan tanda baca).
+        return (q.jenis==='paket' && modeCari.value==='auto' ? inputCari.value.replace(/^\s*paket\s+/i,'') : inputCari.value).toLowerCase();
+    }
+    function perubahanCari() {
+        clearTimeout(timerCari); ++versiCari; pencarianSpasialAktif=false;
+        resetHasilCari(); filterMenu();
+        const q=bacaQueryCari(inputCari.value,modeCari.value);
+        if(q.nama.length<2||q.jenis==='paket')return;
+        if(q.explicit) timerCari=setTimeout(jalankanCariSpasial,700);
+        else infoCari('Tekan Enter/Cari untuk mencari lokasi atau sungai.');
+    }
+    inputCari.addEventListener('input',perubahanCari);
+    inputCari.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();jalankanCariSpasial();}else if(e.key==='Escape'){inputCari.value='';perubahanCari();}});
+    modeCari.addEventListener('change',perubahanCari);
+    document.getElementById('spatialGo').addEventListener('click',jalankanCariSpasial);
+    document.getElementById('spatialClear').addEventListener('click',()=>{inputCari.value='';perubahanCari();inputCari.focus();});
 
     // --- 3. LOGIKA KELOMPOK PERIODE TAHUN ---
     function getPeriode(tahun) {
@@ -978,7 +1196,7 @@
 
     // --- 5. SEARCH & NAV ---
     function filterMenu() {
-        const val = document.getElementById('searchInput').value.toLowerCase();
+        const val = nilaiFilterPaket();
         
         document.querySelectorAll('.periode-list, .package-list').forEach(l => {
             l.style.display = val ? 'block' : 'none';
