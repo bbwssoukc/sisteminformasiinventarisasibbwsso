@@ -680,7 +680,7 @@
         }
     }).addTo(map);
 
-    // --- TAMBAHAN: BATAS ADMINISTRASI SB DAN POS ---
+    // --- BATAS ADMINISTRASI GABUNGAN SB DAN POS ---
     // Layer visual independen: tidak mengubah fiturWilayah, gPKT, atau popup lama.
     const gayaAdministrasi = {
         kabupaten: {color: '#EC4899', weight: 3, opacity: 0.95, fill: false},
@@ -688,12 +688,9 @@
         desa: {color: '#F1F5F9', weight: 1, opacity: 0.9, dashArray: '3,3', fill: false}
     };
     const konfigurasiAdministrasi = {
-        p_kab_sb: {url: 'data/Batas%20Kab%20SB.geojson', tingkat: 'kabupaten', ws: 'SB', z: 416},
-        p_kec_sb: {url: 'data/Batas%20Kec%20SB.geojson', tingkat: 'kecamatan', ws: 'SB', z: 414},
-        p_desa_sb: {urls: ['data/Batas%20Desa%20SB_1.geojson', 'data/Batas%20Desa%20SB_2.geojson'], tingkat: 'desa', ws: 'SB', z: 412},
-        p_kab_pos: {url: 'data/Batas%20Kab%20POS.geojson', tingkat: 'kabupaten', ws: 'POS', z: 415},
-        p_kec_pos: {url: 'data/Batas%20Kec%20POS.geojson', tingkat: 'kecamatan', ws: 'POS', z: 413},
-        p_desa_pos: {urls: ['data/Batas%20Desa%20POS_1.geojson', 'data/Batas%20Desa%20POS_2.geojson'], tingkat: 'desa', ws: 'POS', z: 411}
+        p_kab_gab: {manifestKey: 'kabupaten', tingkat: 'kabupaten', ws: 'GAB', z: 416},
+        p_kec_gab: {manifestKey: 'kecamatan', tingkat: 'kecamatan', ws: 'GAB', z: 414},
+        p_desa_gab: {manifestKey: 'desa', tingkat: 'desa', ws: 'GAB', z: 412}
     };
     Object.entries(konfigurasiAdministrasi).forEach(([pane, cfg]) => {
         const el = map.createPane(pane);
@@ -718,7 +715,7 @@
             if (!cfg.layer) {
                 if (!cfg.pending) {
                     cfg.pending = (async () => {
-                        // Gunakan data bersama pencarian spasial (tetap dua bagian untuk desa).
+                        // Gunakan data bersama pencarian spasial (jumlah bagian mengikuti manifest).
                         const data = await muatSumberSpasial(cfg);
                         const geometriValid = data.features.filter(f => f && f.geometry &&
                             ['Polygon', 'MultiPolygon', 'LineString', 'MultiLineString'].includes(f.geometry.type) &&
@@ -764,16 +761,11 @@
     }
 
     function buatKontrolAdministrasi() {
-        const wilayah = {SB: 'WS Serayu Bogowonto', POS: 'WS Progo Opak Serang'};
         const label = {kabupaten: 'Batas Kabupaten', kecamatan: 'Batas Kecamatan', desa: 'Batas Desa'};
-        return Object.entries(wilayah).map(([ws, judul]) => `
-            <details class="admin-subpanel" open>
-                <summary>${judul}</summary>
-                ${Object.entries(konfigurasiAdministrasi).filter(([, cfg]) => cfg.ws === ws).map(([pane, cfg]) => {
-                    const style = gayaAdministrasi[cfg.tingkat];
-                    return `<div class="admin-row"><label><input type="checkbox" onchange="toggleAdministrasi('${pane}', this)"> ${label[cfg.tingkat]}<span class="admin-swatch" style="border-top:${style.weight}px ${style.dashArray ? 'dashed' : 'solid'} ${style.color}"></span></label><small class="sungai-status" id="status_${pane}" aria-live="polite"></small></div>`;
-                }).join('')}
-            </details>`).join('');
+        return Object.entries(konfigurasiAdministrasi).map(([pane, cfg]) => {
+            const style = gayaAdministrasi[cfg.tingkat];
+            return `<div class="admin-row"><label><input type="checkbox" onchange="toggleAdministrasi('${pane}', this)"> ${label[cfg.tingkat]}<span class="admin-swatch" style="border-top:${style.weight}px ${style.dashArray ? 'dashed' : 'solid'} ${style.color}"></span></label><small class="sungai-status" id="status_${pane}" aria-live="polite"></small></div>`;
+        }).join('');
     }
 
     // --- 2. LAYER CONTROL ---
@@ -820,18 +812,48 @@
 
     // --- TAMBAHAN: PENCARIAN SPASIAL (INDEPENDEN DARI CHECKBOX LAYER) ---
     // Cache bersama dengan loader layer: tidak mengunduh ulang data yang sudah dibaca.
+    // Manifest hasil Python: daftar bagian otomatis, tanpa menebak jumlah split.
+    let manifestAdminPending = null;
+    async function muatManifestAdmin() {
+        if (!manifestAdminPending) {
+            manifestAdminPending = (async () => {
+                const res = await fetch('data/manifest_administrasi.json', {cache:'no-store'});
+                if (!res.ok) throw new Error('Manifest administrasi HTTP '+res.status);
+                const m = await res.json();
+                if (m?.version !== 1 || !m.layers) throw new Error('Manifest administrasi tidak valid.');
+                return m.layers;
+            })().catch(err => {manifestAdminPending=null; throw err;});
+        }
+        return manifestAdminPending;
+    }
+    async function daftarBagianSpasial(cfg) {
+        if (!cfg.manifestKey) return (cfg.urls || [cfg.url]).map(url=>({url}));
+        const daftar = (await muatManifestAdmin())[cfg.manifestKey];
+        const nama = {kabupaten:'Batas Kabupaten', kecamatan:'Batas Kecamatan', desa:'Batas Desa'}[cfg.manifestKey];
+        if (!daftar || !Array.isArray(daftar.files) || !daftar.files.length || !Number.isSafeInteger(daftar.total) || daftar.total<=0) throw new Error('Daftar file '+nama+' tidak valid.');
+        const seen = new Set();
+        let total = 0;
+        const hasil = daftar.files.map(f=>{
+            if (typeof f?.file!=='string' || !new RegExp('^'+nama+'(?:_[1-9][0-9]*)?\\.geojson$').test(f.file) || seen.has(f.file) || !Number.isSafeInteger(f.features) || f.features<=0) throw new Error('Bagian manifest '+nama+' tidak valid.');
+            seen.add(f.file); total+=f.features;
+            return {url:'data/'+encodeURIComponent(f.file), jumlah:f.features};
+        });
+        if (total!==daftar.total) throw new Error('Total fitur manifest '+nama+' tidak cocok.');
+        return hasil;
+    }
     async function muatSumberSpasial(cfg) {
         if (cfg.dataSpasial) return cfg.dataSpasial;
         if (!cfg.pendingSpasial) {
             cfg.pendingSpasial = (async () => {
                 const data = {type:'FeatureCollection', features:[]};
-                for (const url of (cfg.urls || [cfg.url])) {
+                for (const {url, jumlah} of await daftarBagianSpasial(cfg)) {
                     const res = await fetch(url, {cache:'no-store'});
                     if (!res.ok) throw new Error('HTTP '+res.status+': '+decodeURI(url));
                     const bagian = await res.json();
                     if (bagian?.type !== 'FeatureCollection' || !Array.isArray(bagian.features) || !bagian.features.length) {
                         throw new Error('GeoJSON kosong/tidak valid: '+decodeURI(url));
                     }
+                    if (jumlah !== undefined && bagian.features.length !== jumlah) throw new Error('Jumlah fitur berbeda dari manifest: '+decodeURI(url));
                     for (const f of bagian.features) data.features.push(f);
                 }
                 cfg.dataSpasial = data;
@@ -842,7 +864,7 @@
     }
 
     const jenisCari = {kabupaten:'Kabupaten/Kota', kecamatan:'Kecamatan', desa:'Desa/Kelurahan', sungai:'Sungai/Saluran'};
-    const namaWSCari = {SB:'WS Serayu Bogowonto', POS:'WS Progo Opak Serang'};
+    const namaWSCari = {SB:'WS Serayu Bogowonto', POS:'WS Progo Opak Serang', GAB:'Cakupan administrasi gabungan SB/POS'};
     const kolomNamaCari = {
         kabupaten:['WADMKK','NAMAKABUPATEN','NAMAKABUP','NAMAKAB','NAMAKABKOTA','KABUPATEN','KABKOTA','KABUPATENKOTA','KABKOT','NAMA KOTA','KAB_NAME','KABUPATEN_1','WADMKK_1'],
         kecamatan:['WADMKC','NAMAKECAMATAN','NAMAKECAM','NAMAKEC','KECAMATAN','KECAM','KEC','KEC_NAME','WADMKC_1'],
@@ -915,15 +937,16 @@
     }
     function kelompokHasilCari(items) {
         const groups=new Map();
-        for (const {f,a,key,ws,jenis,score} of items) {
+        for (const [urutan, {f,a,key,ws,jenis,score}] of items.entries()) {
             const kab=bersihNamaCari(a.kab,'kabupaten'), kec=bersihNamaCari(a.kec,'kecamatan'), prov=normalCari(a.prov);
             // Sungai: gabungkan semua segmen bernama sama per WS. Administrasi:
             // gunakan nama induk/kode jika tersedia, jika tidak gunakan WS untuk membatasi ambiguitas.
-            const identitas = jenis==='sungai' ? ws : jenis==='kabupaten' ? (prov || 'kab') : jenis==='kecamatan' ? (kab || a.kode || ws) : ([kab,kec].filter(Boolean).join('/') || a.kode || ws);
+            const tanpaInduk = jenis==='kecamatan' ? !kab && !a.kode : jenis==='desa' ? !(kab && kec) && !a.kode : false;
+            const identitas = jenis==='sungai' ? ws : jenis==='kabupaten' ? (prov || 'kab') : tanpaInduk ? 'fitur-'+urutan : jenis==='kecamatan' ? (kab || a.kode) : ([kab,kec].filter(Boolean).join('/') || a.kode);
             const tipeKab = jenis==='kabupaten' ? (normalCari(a.nama).match(/^(kabupaten|kab|kota)\s+/)?.[1] || '').replace(/^kab$/,'kabupaten') : '';
             const id=[jenis,key,identitas,tipeKab,jenis!=='sungai'&&a.kode?normalCari(a.kode):''].join('|');
             if (!groups.has(id)) groups.set(id,{jenis,nama:a.nama,kab:a.kab,kec:a.kec,prov:a.prov,ws:new Set(),features:[],score});
-            const g=groups.get(id); g.ws.add(ws); g.features.push(f); g.score=Math.max(g.score,score);
+            const g=groups.get(id); g.ws.add(ws); g.features.push(f); g.score=Math.max(g.score,score); if(tanpaInduk) g.nomor=urutan+1;
         }
         return [...groups.values()].sort((a,b)=>b.score-a.score || a.nama.localeCompare(b.nama,'id') || a.kab.localeCompare(b.kab,'id'));
     }
@@ -948,6 +971,7 @@
         if (g.jenis!=='kabupaten' && g.jenis!=='sungai' && g.kab) detail.push('Kab/Kota '+g.kab);
         if (g.jenis==='kabupaten' && g.prov) detail.push(g.prov);
         detail.push([...g.ws].map(w=>namaWSCari[w]).join(' / '));
+        if (g.nomor) detail.push('Pilihan '+g.nomor+' (atribut induk/kode tidak lengkap)');
         if (g.jenis==='sungai') detail.push(g.features.length+' fitur/segmen');
         return detail.join(' · ');
     }
@@ -979,7 +1003,7 @@
         infoCari('Mencari data spasial… (pemuatan pertama dapat lebih lama)');
         const jenisList=q.jenis==='auto'?Object.keys(jenisCari):[q.jenis];
         const items=[], gagal=[], tanpaNama=[];
-        // Dua sumber (SB/POS) per jenis; batasi beban jaringan dan parsing.
+        // Sumber administrasi gabungan; sungai tetap dua sumber SB/POS.
         for (const jenis of jenisList) {
             const hasil=await Promise.allSettled(sumberCari(jenis).map(async s=>({s,idx:await indeksSumberCari(s,jenis)})));
             if (versi!==versiCari) return;
