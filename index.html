@@ -673,10 +673,10 @@
     const konfigurasiAdministrasi = {
         p_kab_sb: {url: 'data/Batas%20Kab%20SB.geojson', tingkat: 'kabupaten', ws: 'SB', z: 416},
         p_kec_sb: {url: 'data/Batas%20Kec%20SB.geojson', tingkat: 'kecamatan', ws: 'SB', z: 414},
-        p_desa_sb: {url: 'data/Batas%20Desa%20SB.geojson', tingkat: 'desa', ws: 'SB', z: 412},
+        p_desa_sb: {urls: ['data/Batas%20Desa%20SB_1.geojson', 'data/Batas%20Desa%20SB_2.geojson'], tingkat: 'desa', ws: 'SB', z: 412},
         p_kab_pos: {url: 'data/Batas%20Kab%20POS.geojson', tingkat: 'kabupaten', ws: 'POS', z: 415},
         p_kec_pos: {url: 'data/Batas%20Kec%20POS.geojson', tingkat: 'kecamatan', ws: 'POS', z: 413},
-        p_desa_pos: {url: 'data/Batas%20Desa%20POS.geojson', tingkat: 'desa', ws: 'POS', z: 411}
+        p_desa_pos: {urls: ['data/Batas%20Desa%20POS_1.geojson', 'data/Batas%20Desa%20POS_2.geojson'], tingkat: 'desa', ws: 'POS', z: 411}
     };
     Object.entries(konfigurasiAdministrasi).forEach(([pane, cfg]) => {
         const el = map.createPane(pane);
@@ -701,11 +701,27 @@
             if (!cfg.layer) {
                 if (!cfg.pending) {
                     cfg.pending = (async () => {
-                        const response = await fetch(cfg.url);
-                        if (!response.ok) throw new Error('HTTP ' + response.status);
-                        const data = await response.json();
-                        if (!data || data.type !== 'FeatureCollection' || !Array.isArray(data.features)) {
-                            throw new Error('Format harus GeoJSON FeatureCollection');
+                        // Desa: dua bagian, kabupaten/kecamatan: satu file seperti semula.
+                        const urls = cfg.urls || [cfg.url];
+                        const data = {type: 'FeatureCollection', features: []};
+                        for (const url of urls) {
+                            const response = await fetch(url, {cache: 'no-store'});
+                            if (!response.ok) throw new Error('HTTP ' + response.status + ': ' + decodeURI(url));
+                            const bagian = await response.json();
+                            if (!bagian || bagian.type !== 'FeatureCollection' || !Array.isArray(bagian.features)) {
+                                throw new Error('Format harus GeoJSON FeatureCollection: ' + decodeURI(url));
+                            }
+                            if (!bagian.features.length) {
+                                throw new Error('GeoJSON kosong (0 fitur): ' + decodeURI(url));
+                            }
+                            // Hindari batas jumlah argumen JavaScript pada data besar.
+                            for (const fitur of bagian.features) data.features.push(fitur);
+                        }
+                        const geometriValid = data.features.filter(f => f && f.geometry &&
+                            ['Polygon', 'MultiPolygon', 'LineString', 'MultiLineString'].includes(f.geometry.type) &&
+                            Array.isArray(f.geometry.coordinates) && f.geometry.coordinates.length > 0);
+                        if (!geometriValid.length) {
+                            throw new Error('Tidak ada geometri batas yang valid. Periksa data QGIS.');
                         }
                         // Canvas untuk data poligon/garis yang banyak. Tidak ada popup
                         // administrasi agar klik paket, DAS, WS, dan sungai tetap seperti semula.
@@ -714,6 +730,14 @@
                             style: gayaAdministrasi[cfg.tingkat], interactive: false
                         });
                         cfg.jumlah = data.features.length;
+                        if (!cfg.layer.getLayers().length || !cfg.layer.getBounds().isValid()) {
+                            throw new Error('Geometri tidak dapat ditampilkan. Periksa hasil ekspor.');
+                        }
+                        const bounds = cfg.layer.getBounds();
+                        if (bounds.getWest() < -180 || bounds.getEast() > 180 ||
+                            bounds.getSouth() < -90 || bounds.getNorth() > 90) {
+                            throw new Error('Koordinat di luar rentang WGS84. Ekspor ke EPSG:4326.');
+                        }
                     })().finally(() => { cfg.pending = null; });
                 }
                 await cfg.pending;
@@ -728,9 +752,9 @@
             if (cfg.layer && map.hasLayer(cfg.layer)) map.removeLayer(cfg.layer);
             cfg.layer = null;
             checkbox.checked = false;
-            status.textContent = 'Gagal memuat. Cek file, lalu centang lagi.';
+            status.textContent = 'Gagal: ' + (err.message || String(err)) + ' Centang lagi setelah diperbaiki.';
             status.classList.add('gagal');
-            console.error('Gagal memuat ' + cfg.url, err);
+            console.error('Gagal memuat administrasi', cfg.urls || cfg.url, err);
         }
     }
 
